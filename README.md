@@ -88,7 +88,7 @@ All user-specific paths default to `$HOME` conventions and can be overridden wit
 
 Set `SRT_ASR_ENGINE=cloud` (or `--engine=cloud`) to run ASR on a cloud GPU in **Colab → Vast.ai → RunPod** order (`--vv` and `--breeze` try Google Colab first; `--largev3` starts at Vast.ai), automatically terminating the VM when done. You can also pin `colab`, `vast`, or `runpod`. **The default stays local on purpose**: cloud runs consume compute units or credit, local runs do not.
 
-- **Google Colab** (`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`): uses `google-colab-cli` (`uv tool install google-colab-cli`, authenticate with `colab usage`). Supports `--vv` and `--breeze` with isolated session names (`srt-vv-*` / `srt-breeze-*`) so concurrent runs never stop each other. Manual check/stop: `colab sessions` and `colab stop -s <session>`.
+- **Google Colab** (`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`): uses `google-colab-cli` (`uv tool install google-colab-cli`, authenticate with `colab usage`). Supports `--vv` and `--breeze` with isolated session names (`srt-vv-*` / `srt-breeze-*`) so concurrent runs never stop each other. Manual check/stop: `colab sessions` and `colab stop -s <session>`. Multi-hour media is cut into ~30-minute parts; if a run fails, repeat the same command and only the missing parts are redone (a 6h10m video took about 1h40m on a T4).
 - Setup and credentials for all three providers: **[docs/CLOUD-ASR-SETUP.md](docs/CLOUD-ASR-SETUP.md)**.
 
 **The two sides are not guaranteed to match** (measured 2026-08-30, n=1 clip):
@@ -204,7 +204,7 @@ git clone <repo-url> ~/.claude/skills/srt
 設 `SRT_ASR_ENGINE=cloud`（或 `--engine=cloud`）就會依 **Colab → Vast → RunPod** 順序把 ASR 送到雲端 GPU（`--vv` 與 `--breeze` 先走 Google Colab，`--largev3` 直接從 Vast 開始），跑完自動關機；亦可單獨指定 `colab`、`vast` 或 `runpod`。
 **預設維持本地是刻意的**：雲端會消耗運算點數或餘額，而本地免費。
 
-- **Google Colab**（`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`）：需安裝 `google-colab-cli`（`uv tool install google-colab-cli`）並執行 `colab usage` 完成登入。支援 `--vv` 與 `--breeze`，兩者使用獨立機器名稱（`srt-vv-*`、`srt-breeze-*`）避免互相關機。手動確認與關機：`colab sessions`、`colab stop -s <機器名>`。
+- **Google Colab**（`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`）：需安裝 `google-colab-cli`（`uv tool install google-colab-cli`）並執行 `colab usage` 完成登入。支援 `--vv` 與 `--breeze`，兩者使用獨立機器名稱（`srt-vv-*`、`srt-breeze-*`）避免互相關機。手動確認與關機：`colab sessions`、`colab stop -s <機器名>`。幾小時的長片會切成約 30 分鐘一段；失敗時重下同一條指令，只補跑缺的段落（6 小時 10 分的影片在 T4 約 1 小時 40 分）。
 - 三家平台的安裝與憑證設定見 **[docs/CLOUD-ASR-SETUP.md](docs/CLOUD-ASR-SETUP.md)**。
 
 **兩側輸出不保證相同**（2026-08-30 實測，n=1 clip）：

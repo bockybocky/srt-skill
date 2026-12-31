@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.22.0 - 2027-01-01
 
 ### 新增
 
@@ -11,6 +11,18 @@
 ### 變更
 
 - 雲端預設順序（`--engine=cloud` / `CLOUD_ASR_PROVIDER=auto`）改為 **Colab → Vast.ai → RunPod**（僅前一家無可用機器回傳結束碼 75 且已確認無殘留機器時換家；`--largev3` 跳過 Colab 直接由 Vast 開始）。
+
+### 實測（Colab T4）
+
+- 6 小時 10 分的中文影片，`--vv` 切成 11 段、約 1 小時 40 分跑完，沒有漏段，段落交接處沒有漏字或重複。
+  中途逾時停機後重下同一條指令可續跑；切斷 SSH 連線後會自動接回。
+- 90 分鐘音檔的英文名稱準度（F1）0.648，與先前雲端／本地 VibeVoice 稿的 0.645 相當。
+
+### Known issues
+
+- 只有 T4 實測過，所以預設只用 T4。L4、A100、G4 測試當晚都缺卡，要用請自行設 `CLOUD_ASR_COLAB_GPU`。
+- Colab 的 VibeVoice 用 `vibevoice.c` 的 int4 量化，和 Vast／RunPod 的未量化版本不同，還沒有逐一對照過。
+- Colab 帳號可能限制同時只能開一台 GPU。這時 `--vv` 與 `--breeze` 同時送雲端，後開的那個會換到 Vast 或 RunPod。
 
 ## 1.21.0 - 2026-12-31
 
