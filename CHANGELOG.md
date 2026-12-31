@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### 新增
+
+- Google Colab 雲端 ASR 路徑（`scripts/cloud_asr_colab.sh`、`scripts/colab_asr_remote.py`）：透過 `google-colab-cli` 支援 `--vv`（VibeVoice）與 `--breeze`（Breeze ASR 25）。兩者採用獨立 session 名稱（`srt-vv-*`、`srt-breeze-*`）避免並行時互相關機，具單一 SSH ControlMaster、定時 kernel 保活、proxy 清單防呆與退出確認關機。
+- `subtitle.sh`、`hallucination_fallback.sh`、`srt_hallucination_fix.py` 支援 `--engine=colab` 與 `SRT_ASR_ENGINE=colab`（本機 `mlx` 仍維持預設）。
+
+### 變更
+
+- 雲端預設順序（`--engine=cloud` / `CLOUD_ASR_PROVIDER=auto`）改為 **Colab → Vast.ai → RunPod**（僅前一家無可用機器回傳結束碼 75 且已確認無殘留機器時換家；`--largev3` 跳過 Colab 直接由 Vast 開始）。
+
 ## 1.21.0 - 2026-12-31
 
 ### 新增

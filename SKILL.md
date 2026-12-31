@@ -109,9 +109,10 @@ ${SUBTITLE_DIR}/
 
 其他參數：
 - **ASR 模式**：預設 Breeze（`--breeze`）。用戶提到 whisper / 英文內容 / 非中文 → 用 Whisper（不加 `--breeze`）
-- **ASR 引擎**：**預設 `mlx`（本地 Apple Silicon）**。用戶提到「跑雲端」「上雲」「M1 Max 不在」→ `--engine=cloud`（**Vast 優先、RunPod 備援**，2026-09-30 用戶定案）；明確說「用 vast」「上 vast.ai」→ `--engine=vast`、明確說「用 runpod」→ `--engine=runpod`，**明確指定就只用那一家、不自動換**（Vast.ai 段見下）
+- **ASR 引擎**：**預設 `mlx`（本地 Apple Silicon）**。用戶提到「跑雲端」「上雲」→ `--engine=cloud`（**Colab → Vast → RunPod**，其中 `--vv` 與 `--breeze` 先走 Colab，`--largev3` 跳過 Colab 從 Vast 開始）；明確指定 `--engine=colab`、`--engine=vast`、`--engine=runpod` 時只用那一家、不自動換
   （也可用 `SRT_ASR_ENGINE` 環境變數）。
-  **換家規則**：`cloud` 先跑 Vast，只有 Vast 以結束碼 **75**（沒有可用機器：搜不到報價、開機失敗、SSH 就緒次數用完、CUDA 不可用，且開過的機器都已確認刪除）結束時才改跑 RunPod。辨識開始後的錯誤、或 Vast 機器刪不掉（可能還在計費）都**不換家**。Vast 單台 SSH publickey 被拒改為換下一台（帳號金鑰已確認正確，2026-09-30 維吉尼亞主機被拒、台灣主機一次通過）。
+  **換家規則**：`cloud` 依序嘗試 Colab → Vast → RunPod，只有前一家以結束碼 **75**（未設定、未登入、點數不足、開不到可用 GPU、SSH 或 CUDA 驗不過，且已開機器皆確認關機）結束時才換下一家。辨識開始後的錯誤、或機器關不掉（可能還在計費）都**不換家**。
+  **Google Colab**（`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`）：透過 `google-colab-cli` 開機，支援 `--vv`（VibeVoice）與 `--breeze`（Breeze ASR 25），不支援 `--largev3`。兩種模式使用獨立 session 名稱（`srt-vv-*`、`srt-breeze-*`），同時執行不會互相關機。選卡依環境變數或預設清單於 5 分鐘內往下遞補；手動確認／關機：`colab sessions` 與 `colab stop -s <session>`。Vast 單台 SSH publickey 被拒改為換下一台（帳號金鑰已確認正確）。
   雲端接 `--breeze` 與不帶旗標的 large-v3（1.10.1 起 subtitle.sh 會送 `--largev3`；
   之前沒送旗標才被拒，不是雲端不支援）；`--turbo` 雲端仍直接報錯。
   large-v3 雲端跑的是 faster-whisper CT2 FP16，正常語音段與本地位元組級相同（n=1 clip，見 CHANGELOG 1.10.0）。
@@ -124,7 +125,7 @@ ${SUBTITLE_DIR}/
   機器在中國、拉不到 Docker Hub」的網段），映像用 Vast 自家 py312 版。起不來（死狀態、拉映像 5 分鐘沒進度）
   就當直連沒生成換下一台，受 `MAX_POD_ATTEMPTS` 限制。憑證 `VAST_API_KEY` 或 `~/.config/vastai/vast_api_key`，
   需要 `vastai` CLI 且帳號已掛 SSH 公鑰。收屍：`bash scripts/vast_reap.sh`（只列出）／`--kill-older-than 30`／`--kill-all`。
-  `hallucination_fallback.sh` 與 `srt_hallucination_fix.py` 同樣認 `SRT_ASR_ENGINE=vast`。
+  `hallucination_fallback.sh` 與 `srt_hallucination_fix.py` 同樣認 `SRT_ASR_ENGINE=colab`、`vast`、`runpod`、`cloud`。
   **社群雲**：用戶說「use community runpod」「用社群雲」→ 加 `RUNPOD_CLOUD_TYPE=COMMUNITY`（4090 0.34 美元／小時，
   安全雲 0.74）。開機走 `runpodctl --public-ip`（需本機裝 runpodctl）。回 `graphql error: no longer any instances`
   就加 `RUNPOD_GPU_TYPE_ID="NVIDIA GeForce RTX 5090"` 重試一次，再沒有就退回安全雲。
@@ -321,7 +322,7 @@ bash "${SUBTITLE_DIR}/cloud_asr.sh" "<影片或音檔>" "${VIDEO_DIR}" "<basenam
 - 輸出**無條件轉繁體**（`s2twp`）。VV 的字形不穩定，帶不帶 prompt 都可能出簡體
 - 109 分鐘實測：1 台機器、443 段、1035 秒、**US$0.21**、RTF 0.122
 - 預算緊時用 `MAX_POD_ATTEMPTS=1`（壞機器就停，不換）
-- 預設不設 `CLOUD_ASR_PROVIDER` 即為 `auto`＝**Vast 優先、RunPod 備援**（規則同上方「換家規則」）。只要某一家就設 `CLOUD_ASR_PROVIDER=vast` 或 `runpod`
+- 預設不設 `CLOUD_ASR_PROVIDER` 即為 `auto`＝**Colab → Vast → RunPod**（規則同上方「換家規則」）。只要某一家就設 `CLOUD_ASR_PROVIDER=colab`、`vast` 或 `runpod`
 - Vast 5090 約 0.35–0.55 美元／小時；上一台起不來會自動換，吃 `MAX_POD_ATTEMPTS`
 
 **短音檔（≤ 55 分鐘）— 直接跑：**

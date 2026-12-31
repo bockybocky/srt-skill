@@ -26,18 +26,36 @@
 
 ### 雲端怎麼選
 
-建議用 `--engine=cloud`：**先用 Vast.ai，Vast 沒有可用機器時自動改用 RunPod**。
+建議用 `--engine=cloud`：**預設順序為 Colab → Vast.ai → RunPod**（`--vv` 與 `--breeze` 先試 Google Colab，無可用機器或未設定時改 Vast，再不行改 RunPod；`--largev3` 不支援 Colab，直接從 Vast → RunPod 開始）。
 
 | 引擎 | 行為 |
 |---|---|
-| `cloud`（建議） | 先 Vast。只有 Vast 以「沒有可用機器」結束（搜不到報價、開不起來、SSH 一直不通、CUDA 不能用，且開過的機器都已確認刪除）才換 RunPod |
-| `vast` | 只用 Vast，失敗不換 |
+| `cloud`（建議） | 依序 Colab → Vast → RunPod。只有前一家以結束碼 **75**（「沒有可用機器」或自動模式下未設定，且開過的機器皆已確認關閉）結束才換下一家 |
+| `colab` | 只用 Google Colab（支援 `--vv`、`--breeze`；不支援 `--largev3`），失敗不換 |
+| `vast` | 只用 Vast.ai，失敗不換 |
 | `runpod` | 只用 RunPod，失敗不換 |
 
 **不會換家的情況**：辨識已經開始後出錯（換家多半也一樣錯，只是多花錢）、
-或 Vast 的機器刪不掉（可能還在計費，這時候再開一台就兩邊一起燒錢）。
+或已開機器關不掉（可能還在計費，這時候再開一台會兩邊一起燒錢）。
 
-兩家都設好最穩。只設 Vast 的話，Vast 沒機器時就會直接失敗；只設 RunPod 也可以——`cloud` 發現 Vast 沒設定（沒金鑰、沒裝 `vastai`、帳號沒掛 SSH 公鑰）會直接改用 RunPod。明確指定 `vast` 時則照常報錯。
+只設其中一兩家也沒問題：`cloud` 在自動模式下發現 Colab 或 Vast 沒設定時，會印一行說明並安靜換到下一家。明確指定單一平台（`colab`／`vast`／`runpod`）時若缺設定則照常報錯。
+
+#### Google Colab 設定（推薦用於 `--vv` 與 `--breeze`）
+
+1. 安裝官方 CLI 並登入：
+   ```bash
+   uv tool install google-colab-cli
+   colab usage          # 完成登入並確認帳號有足夠運算點數
+   ```
+2. 準備一把 `ed25519` 或 `ecdsa` SSH 金鑰（Colab 拒收 `ssh-rsa`），預設讀取 `~/.ssh/id_ed25519`（可用 `SSH_PRIVATE_KEY` 覆寫）。
+3. 選卡規則：
+   - `--breeze` 預設依序試 `L4,T4,A100`（可用 `CLOUD_ASR_COLAB_BREEZE_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 覆寫）。
+   - `--vv` 依環境變數 `CLOUD_ASR_COLAB_VV_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 依序嘗試，於 5 分鐘內往下遞補；開不到才回 75 換 Vast。
+4. 隔離與手動關機：`--vv`（`srt-vv-*`）與 `--breeze`（`srt-breeze-*`）各自獨立命名，不會互相關機。若異常中斷，手動檢查並關機：
+   ```bash
+   colab sessions
+   colab stop -s <session_name>
+   ```
 
 ### 本地還要跑什麼
 
@@ -175,7 +193,7 @@ bash ~/dev/srt-skill/scripts/cloud_asr.sh 你的影片.mkv 輸出資料夾 basen
     --vv --json --terms "$SRT_TERMS" --terms-max 50
 ```
 
-不設 `CLOUD_ASR_PROVIDER` 時一樣是 Vast 優先、RunPod 備援。
+不設 `CLOUD_ASR_PROVIDER` 時一樣是 Colab → Vast → RunPod。
 **長片（3 小時以上）建議本地跑 Breeze、同時把 VibeVoice 丟雲端**：兩者不搶同一個
 音檔，可以並行，VibeVoice 整支都跑得到（2026-09-30 實測）。
 
@@ -219,14 +237,22 @@ Silicon machine (2026-09-30) and **have not been re-tested on the 8 GB machine**
 
 ### Choosing a provider
 
-Use `--engine=cloud`: **Vast.ai first, RunPod only when Vast has no usable
-machine** (no matching offer, instance fails to start, SSH never becomes ready,
-or CUDA unavailable — and every machine it opened was confirmed deleted).
-`--engine=vast` and `--engine=runpod` pin a single provider with no fallback. A RunPod-only setup also works: when Vast is not configured (no key, no `vastai` CLI, no SSH key on the account), `cloud` goes straight to RunPod.
+Use `--engine=cloud`: **Colab → Vast.ai → RunPod** (`--vv` and `--breeze` try Google Colab first; `--largev3` skips Colab and starts at Vast.ai). Fallback only happens on exit code **75** (provider unconfigured in `auto` mode, out of balance, no GPU available within the 5-minute search window, or SSH/CUDA failed — and every opened VM was confirmed stopped).
+`--engine=colab`, `--engine=vast`, and `--engine=runpod` pin a single provider with no fallback.
 
-It never falls back once transcription has started, or when a Vast machine
-could not be deleted (it may still be billing; renting another would double
-the cost).
+It never falls back once transcription has started, or when a VM could not be stopped (it may still be billing).
+
+#### Google Colab setup (`--vv` and `--breeze`)
+
+```bash
+uv tool install google-colab-cli
+colab usage   # sign in and check compute unit balance
+```
+
+- Requires an `ed25519` or `ecdsa` SSH key (`ssh-rsa` is rejected by Colab).
+- `--vv` and `--breeze` use separate session names (`srt-vv-*` / `srt-breeze-*`) so concurrent runs never stop each other.
+- Override GPU preference order via `CLOUD_ASR_COLAB_GPU`, `CLOUD_ASR_COLAB_VV_GPUS`, or `CLOUD_ASR_COLAB_BREEZE_GPUS`.
+- Manual check and teardown: `colab sessions` and `colab stop -s <session_name>`.
 
 ### What still runs locally
 
@@ -298,7 +324,7 @@ bash ~/dev/srt-skill/scripts/cloud_asr.sh your-video.mkv out-dir basename zh \
     --vv --json --terms "$SRT_TERMS" --terms-max 50
 ```
 
-Same Vast-first default. For long videos (3 h+), run Breeze locally and
+Same Colab → Vast → RunPod default. For long videos (3 h+), run Breeze locally and
 VibeVoice in the cloud **at the same time**: they do not share an audio file,
 so the full video gets VibeVoice coverage (measured 2026-09-30).
 

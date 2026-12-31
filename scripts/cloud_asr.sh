@@ -9,21 +9,37 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # trap、換機重試、費用上限、每次嘗試的紀錄留在這裡——那些是這支腳本自己的契約。
 # shellcheck source=runpod_pod_lib.sh
 source "$SCRIPT_DIR/runpod_pod_lib.sh"
-# 平台：auto（預設先 vast、無可用機器才 runpod）、runpod 或 vast。兩邊只差「開機、查紀錄、SSH 位置、存活清單、砍機」，
-# 收在下方 provider 分岔；換機重試、費用上限、trap、證據檔全部共用（2026-09-03 接上，
-# 跟 bookcast 0.3.8 同一套；踩過的坑見 vast_instance_lib.sh 與 CHANGELOG 1.12.0）。
+# shellcheck source=vv_prompt_lib.sh
+source "$SCRIPT_DIR/vv_prompt_lib.sh"
+# 平台：auto（預設先 colab、無可用機器才 vast、再無才 runpod；--largev3 跳過 colab）、colab、vast 或 runpod。
 CLOUD_ASR_PROVIDER="${CLOUD_ASR_PROVIDER:-auto}"
 case "$CLOUD_ASR_PROVIDER" in
     auto)
-        # Child processes isolate provider state. Only capacity exhaustion permits fallback.
+        # Child processes isolate provider state. Only capacity exhaustion (exit 75) permits fallback.
+        # --largev3 is not supported on Colab, so skip straight to Vast -> RunPod.
+        _auto_try_colab=false
+        for _arg in "$@"; do
+            case "$_arg" in
+                --vv|--breeze) _auto_try_colab=true ;;
+                --largev3|--turbo) _auto_try_colab=false; break ;;
+            esac
+        done
+        if [[ "$_auto_try_colab" == true ]]; then
+            if CLOUD_ASR_AUTO_CHILD=1 CLOUD_ASR_PROVIDER=colab bash "$SCRIPT_DIR/cloud_asr_colab.sh" "$@"; then exit 0; else status=$?; fi
+            if [[ $status -ne 75 ]]; then exit "$status"; fi
+            printf '[cloud_asr.sh] Colab has no usable machine; trying Vast.ai\n' >&2
+        fi
         # CLOUD_ASR_AUTO_CHILD=1 讓「Vast 沒設定」也回 75：只設了 RunPod 的人不設 provider 時照舊能跑。
         if CLOUD_ASR_AUTO_CHILD=1 CLOUD_ASR_PROVIDER=vast bash "$0" "$@"; then exit 0; else status=$?; fi
         if [[ $status -ne 75 ]]; then exit "$status"; fi
         printf '[cloud_asr.sh] Vast.ai has no usable machine; trying RunPod\n' >&2
         exec env CLOUD_ASR_PROVIDER=runpod bash "$0" "$@"
         ;;
+    colab)
+        exec bash "$SCRIPT_DIR/cloud_asr_colab.sh" "$@"
+        ;;
     runpod|vast) ;;
-    *) printf '[cloud_asr.sh] ERROR: CLOUD_ASR_PROVIDER must be auto, runpod or vast: %s\n' "$CLOUD_ASR_PROVIDER" >&2; exit 2 ;;
+    *) printf '[cloud_asr.sh] ERROR: CLOUD_ASR_PROVIDER must be auto, colab, vast or runpod: %s\n' "$CLOUD_ASR_PROVIDER" >&2; exit 2 ;;
 esac
 PROVIDER_MACHINE_LABEL="RunPod pod"
 [[ "$CLOUD_ASR_PROVIDER" == vast ]] && PROVIDER_MACHINE_LABEL="Vast.ai instance"
@@ -216,7 +232,9 @@ Environment:
   CLOUD_VV_FAIL_STEP       Optional VV fault injection hook; set to inference to fail before remote generate.
   CLOUD_ASR_TEST_HOOK      Mock hook: provisioning_retry, delete_failure, signal_cleanup.
   COST_CAP_USD             Override per-call budget cap (default: ${COST_CAP_USD}).
-  CLOUD_ASR_PROVIDER       auto (default), runpod or vast.
+  CLOUD_ASR_PROVIDER       auto (default: colab -> vast -> runpod; --largev3 skips colab), colab, vast or runpod.
+  CLOUD_ASR_COLAB_GPU      Override Colab GPU list (comma-separated).
+  CLOUD_ASR_COLAB_BIN      Override colab CLI binary path.
   VAST_API_KEY             Vast.ai key (or ~/.config/vastai/vast_api_key). vastai CLI required.
   VAST_GPU / VAST_MAX_DPH  Offer filter for vast (default: RTX 5090, 0.6 USD/h cap).
   VAST_GEO_EXCLUDE / VAST_IP_EXCLUDE / VAST_EXTRA_QUERY / VAST_MAX_OFFER_TRIES / VAST_IMAGE / VAST_DISK_GB / VAST_VENV
@@ -358,35 +376,7 @@ mock_write_file() {
     printf '%s\n' "$value" >"$file"
 }
 
-build_vv_prompt() {
-    local terms_file="$1"
-    local terms_max="$2"
-
-    if [[ -z "$terms_file" ]]; then
-        printf ''
-        return 0
-    fi
-
-    python3 - "$terms_file" "$terms_max" <<'PY'
-from __future__ import annotations
-
-import pathlib
-import sys
-
-terms_path = pathlib.Path(sys.argv[1])
-terms_max = int(sys.argv[2])
-terms: list[str] = []
-# ⚠️ 這裡照抄本地 vibevoice_asr.py:103 的做法（照檔案順序取前 N 個，無排序）。
-# 這是已知缺陷而非設計；本輪刻意維持雲端與本地行為一致，不在此修排序策略。
-# 詳見 company/_shared/collab/20260829-srt-cloud-asr-runpod/ISSUE-terms-truncation-silent-decay.md
-for line in terms_path.read_text(encoding='utf-8').splitlines():
-    line = line.strip()
-    if not line or line.startswith('#'):
-        continue
-    terms.append(line)
-print(', '.join(terms[:terms_max]))
-PY
-}
+# build_vv_prompt is sourced from vv_prompt_lib.sh above.
 
 append_pod_attempt_log() {
     local message="$1"

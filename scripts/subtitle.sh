@@ -134,7 +134,7 @@ for arg in "$@"; do
             MODEL="mlx-community/whisper-large-v3-turbo"
             ;;
         --engine)
-            print_error "--engine 需要用 --engine=<mlx|cloud|runpod|vast> 的形式"
+            print_error "--engine 需要用 --engine=<mlx|cloud|colab|vast|runpod> 的形式"
             exit 1
             ;;
         --engine=*)
@@ -171,8 +171,8 @@ done
 ASR_ENGINE_IS_CLOUD=false
 case "${ASR_ENGINE}" in
     mlx) ;;
-    cloud|runpod|vast) ASR_ENGINE_IS_CLOUD=true ;;
-    *) print_error "未知引擎：${ASR_ENGINE}（可用 mlx、cloud、runpod 或 vast；也可用 SRT_ASR_ENGINE 環境變數設定）"; exit 1 ;;
+    cloud|colab|runpod|vast) ASR_ENGINE_IS_CLOUD=true ;;
+    *) print_error "未知引擎：${ASR_ENGINE}（可用 mlx、cloud、colab、vast 或 runpod；也可用 SRT_ASR_ENGINE 環境變數設定）"; exit 1 ;;
 esac
 
 if [ -z "$INPUT_FILE" ]; then
@@ -254,7 +254,8 @@ if [ "$ASR_ENGINE_IS_CLOUD" = true ]; then
     for dep in curl ssh scp python3; do
         check_dependency "$dep"
     done
-    { [ "$ASR_ENGINE" = "vast" ] || [ "$ASR_ENGINE" = "cloud" ]; } && check_dependency "${VAST_LIB_CLI:-vastai}"
+    [ "$ASR_ENGINE" = "vast" ] && check_dependency "${VAST_LIB_CLI:-vastai}"
+    [ "$ASR_ENGINE" = "colab" ] && check_dependency "${CLOUD_ASR_COLAB_BIN:-colab}"
 else
     check_dependency mlx_whisper
 fi

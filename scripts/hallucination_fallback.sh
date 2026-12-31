@@ -29,10 +29,11 @@ ASR_ENGINE="${SRT_ASR_ENGINE:-mlx}"
 ASR_ENGINE_IS_CLOUD=false
 case "${ASR_ENGINE}" in
   mlx) ;;
+  colab)  ASR_ENGINE_IS_CLOUD=true; ENGINE_LABEL="Colab" ;;
   runpod) ASR_ENGINE_IS_CLOUD=true; ENGINE_LABEL="RunPod" ;;
   vast)   ASR_ENGINE_IS_CLOUD=true; ENGINE_LABEL="Vast.ai" ;;
   cloud)  ASR_ENGINE_IS_CLOUD=true; ENGINE_LABEL="Cloud" ;;
-  *) echo "ERROR: 未知引擎：${ASR_ENGINE}（可用 mlx、cloud、runpod 或 vast）" >&2; exit 1 ;;
+  *) echo "ERROR: 未知引擎：${ASR_ENGINE}（可用 mlx、cloud、colab、vast 或 runpod）" >&2; exit 1 ;;
 esac
 
 WORK_DIR="$(dirname "$SRT_FILE")"

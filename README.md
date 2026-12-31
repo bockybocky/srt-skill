@@ -82,13 +82,14 @@ All user-specific paths default to `$HOME` conventions and can be overridden wit
 | `SRT_TERMS` | `$SRT_DATA_DIR/srt_correct/terms_austin_v2.txt` | your terminology file |
 | `SRT_VV_SCRIPT` | `$HOME/dev/vibevoice-poc/vibevoice_asr.py` | the optional VibeVoice ASR script |
 | `SRT_SLIDE_CURATED_DIR` | unset (SKILL passes `$SRT_DATA_DIR/srt_correct/slide_terms_curated`) | hand-curated slide term lists reused across episodes of the same deck |
-| `SRT_ASR_ENGINE` | `mlx` | ASR backend: `mlx` (local Apple Silicon), `cloud` (Vast.ai first; falls back to RunPod only when Vast has no usable machine, exit 75), `runpod` (cloud RTX 4090 only) or `vast` (Vast.ai only, cheapest verified RTX 5090 offer). Also settable per-run with `--engine=`. All four ASR paths support cloud, so **a machine without Apple Silicon can run a full episode**. **Default stays local on purpose** — see "Cloud ASR" below |
+| `SRT_ASR_ENGINE` | `mlx` | ASR backend: `mlx` (local Apple Silicon), `cloud` (Colab → Vast.ai → RunPod; falls back only on exit 75 when no usable machine is available; `--largev3` skips Colab), `colab` (Google Colab only, `--vv`/`--breeze`), `vast` (Vast.ai only), or `runpod` (RunPod only). Also settable per-run with `--engine=`. **Default stays local on purpose** — see "Cloud ASR" below |
 
 ### Cloud ASR
 
-Set `SRT_ASR_ENGINE=runpod` to send ASR to an RTX 4090 on RunPod, billed by the second and terminated automatically. **The default stays local on purpose**: cloud runs cost real money, local runs do not.
+Set `SRT_ASR_ENGINE=cloud` (or `--engine=cloud`) to run ASR on a cloud GPU in **Colab → Vast.ai → RunPod** order (`--vv` and `--breeze` try Google Colab first; `--largev3` starts at Vast.ai), automatically terminating the VM when done. You can also pin `colab`, `vast`, or `runpod`. **The default stays local on purpose**: cloud runs consume compute units or credit, local runs do not.
 
-Measured on a 109-minute episode: **US$0.17**. Setup and credentials: **[docs/CLOUD-ASR-SETUP.md](docs/CLOUD-ASR-SETUP.md)**.
+- **Google Colab** (`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`): uses `google-colab-cli` (`uv tool install google-colab-cli`, authenticate with `colab usage`). Supports `--vv` and `--breeze` with isolated session names (`srt-vv-*` / `srt-breeze-*`) so concurrent runs never stop each other. Manual check/stop: `colab sessions` and `colab stop -s <session>`.
+- Setup and credentials for all three providers: **[docs/CLOUD-ASR-SETUP.md](docs/CLOUD-ASR-SETUP.md)**.
 
 **The two sides are not guaranteed to match** (measured 2026-08-30, n=1 clip):
 
@@ -196,14 +197,15 @@ git clone <repo-url> ~/.claude/skills/srt
 | `SRT_TERMS` | `$SRT_DATA_DIR/srt_correct/terms_austin_v2.txt` | 你的術語檔 |
 | `SRT_VV_SCRIPT` | `$HOME/dev/vibevoice-poc/vibevoice_asr.py` | 選用的 VibeVoice ASR 腳本 |
 | `SRT_SLIDE_CURATED_DIR` | 未設（SKILL 會帶 `$SRT_DATA_DIR/srt_correct/slide_terms_curated`） | 人工整理的精簡版投影片術語，同一份投影片跨集沿用 |
-| `SRT_ASR_ENGINE` | `mlx` | ASR 引擎：`mlx`（本地 Apple Silicon）、`cloud`（Vast 優先，Vast 沒有可用機器、結束碼 75 時才改 RunPod）、`runpod`（只用 RunPod RTX 4090）或 `vast`（只用 Vast.ai，挑最便宜的已驗證 RTX 5090 報價）。也可用 `--engine=` 逐次指定。四條 ASR 路徑都支援雲端，**沒有 Apple Silicon 也能跑完整支**。**預設維持本地是刻意的**——見下方「雲端 ASR」 |
+| `SRT_ASR_ENGINE` | `mlx` | ASR 引擎：`mlx`（本地 Apple Silicon）、`cloud`（Colab → Vast → RunPod；前一家無可用機器回傳結束碼 75 時才換家，`--largev3` 跳過 Colab）、`colab`（只用 Google Colab，支援 `--vv`／`--breeze`）、`vast`（只用 Vast.ai）或 `runpod`（只用 RunPod）。也可用 `--engine=` 逐次指定。**預設維持本地是刻意的**——見下方「雲端 ASR」 |
 
 ### 雲端 ASR
 
-設 `SRT_ASR_ENGINE=runpod` 就會把 ASR 送到 RunPod 的 RTX 4090 跑，按秒計費、跑完自動關機。
-**預設維持本地是刻意的**：雲端會產生實際費用，而本地免費。
+設 `SRT_ASR_ENGINE=cloud`（或 `--engine=cloud`）就會依 **Colab → Vast → RunPod** 順序把 ASR 送到雲端 GPU（`--vv` 與 `--breeze` 先走 Google Colab，`--largev3` 直接從 Vast 開始），跑完自動關機；亦可單獨指定 `colab`、`vast` 或 `runpod`。
+**預設維持本地是刻意的**：雲端會消耗運算點數或餘額，而本地免費。
 
-實測一支 109 分鐘的影片：**US$0.17**。安裝與憑證設定見 **[docs/CLOUD-ASR-SETUP.md](docs/CLOUD-ASR-SETUP.md)**。
+- **Google Colab**（`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`）：需安裝 `google-colab-cli`（`uv tool install google-colab-cli`）並執行 `colab usage` 完成登入。支援 `--vv` 與 `--breeze`，兩者使用獨立機器名稱（`srt-vv-*`、`srt-breeze-*`）避免互相關機。手動確認與關機：`colab sessions`、`colab stop -s <機器名>`。
+- 三家平台的安裝與憑證設定見 **[docs/CLOUD-ASR-SETUP.md](docs/CLOUD-ASR-SETUP.md)**。
 
 **兩側輸出不保證相同**（2026-08-30 實測，n=1 clip）：
 
