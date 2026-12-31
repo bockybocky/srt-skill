@@ -542,6 +542,8 @@ colab_run_remote_job() {
     local run_log="${REMOTE_ENV_DIR}/run.log" rc_file="${REMOTE_ENV_DIR}/exit_code" started="${REMOTE_ENV_DIR}/started"
     local poll_out="${TMP_DIR}/poll.txt" offset=0 last_ok now state size parts parts_seen=0 try=1
 
+    local poll_re='^SRT_POLL (RUNNING|[0-9]{1,3}) ([0-9]{1,15}) ?([0-9]{0,9})$'
+
     # The "started" marker makes a retry after an unclear reply harmless.
     until run_interruptible colab_ssh 60 "if [ ! -e ${started} ]; then touch ${started}; setsid nohup sh -c '${job_cmd} >${run_log} 2>&1; echo \$? >${rc_file}.tmp; mv ${rc_file}.tmp ${rc_file}' </dev/null >/dev/null 2>&1 & fi"; do
         [[ "$try" -lt 5 ]] || { error "could not start the ASR job on [$SESSION_NAME]"; return 1; }
@@ -555,15 +557,16 @@ colab_run_remote_job() {
         run_interruptible sleep "$COLAB_POLL_SECONDS"
         now="$(date +%s)"
         if run_interruptible colab_ssh 60 "echo SRT_POLL \$(cat ${rc_file} 2>/dev/null || echo RUNNING) \$(stat -c %s ${run_log} 2>/dev/null || echo 0) \$(grep -c 'vv part .*\(done:\|reused\)' ${run_log} 2>/dev/null); tail -c +$((offset + 1)) ${run_log} 2>/dev/null | head -c 200000" >"$poll_out" 2>/dev/null \
-            && [[ "$(head -n 1 "$poll_out")" == "SRT_POLL "* ]]; then
+            && [[ "$(head -n 1 "$poll_out")" =~ $poll_re ]]; then
+            # Only digits get past the pattern: these values are used in shell arithmetic below.
+            state="${BASH_REMATCH[1]}" size="${BASH_REMATCH[2]}" parts="${BASH_REMATCH[3]:-0}"
             [[ $((now - last_ok)) -lt 120 ]] || info "reconnected to [$SESSION_NAME]; the job kept running"
             last_ok="$now"
-            IFS=' ' read -r _ state size parts <<<"$(head -n 1 "$poll_out")"
             if [[ "$size" -gt "$offset" ]]; then
                 tail -n +2 "$poll_out" | grep -E '^(WARNING|\[colab_asr_remote\]|Traceback|[A-Za-z]*Error)' || true
                 offset=$(( size - offset > 200000 ? offset + 200000 : size ))
             fi
-            if [[ "${parts:-0}" -gt "$parts_seen" ]]; then
+            if [[ "$parts" -gt "$parts_seen" ]]; then
                 parts_seen="$parts"
                 colab_save_checkpoint
             fi

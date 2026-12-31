@@ -133,6 +133,10 @@ if [[ "$remote_cmd" == *"echo SRT_POLL"* ]]; then
     if [[ "$n" -lt "${FAKE_POLL_DROP:-0}" ]]; then
         exit 255
     fi
+    if [[ -n "${FAKE_POLL_LINE:-}" ]]; then
+        echo "$FAKE_POLL_LINE"
+        exit 0
+    fi
     echo "SRT_POLL $(cat "$FAKE_REMOTE_DIR/env/exit_code" 2>/dev/null || echo RUNNING) 0 ${FAKE_PARTS_DONE:-0}"
     exit 0
 fi
@@ -651,3 +655,15 @@ def test_long_checkpoint_only_reused_for_same_audio_and_only_healthy_parts(tmp_p
     ]}), encoding="utf-8")
     assert set(mod.load_checkpoint(path, {"a": 1})) == {"good"}
     assert mod.load_checkpoint(path, {"a": 2}) == {}
+
+
+def test_malformed_poll_reply_is_never_evaluated(tmp_path: Path) -> None:
+    marker = tmp_path / "pwned"
+    wav, out, env = _setup_harness(tmp_path, {
+        "FAKE_POLL_LINE": f"SRT_POLL RUNNING SECONDS[$(touch${{IFS}}{marker})] 0",
+        "CLOUD_ASR_COLAB_LOST_CONTACT_SECONDS": "1",
+        "CLOUD_ASR_COLAB_TIMEOUT_SECONDS": "3",
+    })
+    r = _run([str(wav), str(out), "demo", "zh", "--vv"], env)
+    assert r.returncode == 1, r.stderr
+    assert not marker.exists()
