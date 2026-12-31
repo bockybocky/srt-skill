@@ -121,6 +121,7 @@ def test_ocr_with_rapidocr_returns_plain_text_for_parse_ocr_outputs(monkeypatch)
     class FakeRapidOCR:
         def __init__(self, *args, **kwargs):
             captured["constructed"] = True
+            captured["params"] = kwargs.get("params")
 
         def __call__(self, frame_path):
             if frame_path == "bad.jpg":
@@ -130,10 +131,11 @@ def test_ocr_with_rapidocr_returns_plain_text_for_parse_ocr_outputs(monkeypatch)
     fake_rapidocr.RapidOCR = FakeRapidOCR
     monkeypatch.setitem(sys.modules, "rapidocr", fake_rapidocr)
 
-    results = slides.ocr_with_rapidocr([("bad.jpg", 1), ("ok.jpg", 2)])
+    results = slides.ocr_with_rapidocr([("bad.jpg", 1), ("ok.jpg", 2)], use_cls=False)
     parsed = slides.parse_ocr_outputs(results)
 
     assert captured.get("constructed") is True
+    assert captured["params"] == {"Global.use_cls": False}
     assert [r["raw"] for r in results] == ["", "NVDA\n台積電"]
     assert parsed["tickers"] == ["NVDA"]
     assert parsed["raw_ocr"] == ["NVDA", "台積電"]

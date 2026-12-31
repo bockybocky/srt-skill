@@ -248,7 +248,7 @@ def _recognize_text_with_vision(frame_path: str, request) -> str:
     if image is None:
         raise RuntimeError(f"failed to load image: {frame_path}")
 
-    handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(image, {})
+    handler = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(image, None)
     ok = handler.performRequests_error_([request], None)
     if isinstance(ok, tuple) and ok and not ok[0]:
         raise RuntimeError(ok[1] or "Vision request failed")
@@ -325,15 +325,18 @@ def _rapidocr_result_lines(result) -> list[str]:
     return lines
 
 
-def ocr_with_rapidocr(frames: list[tuple[str, float]], lang: str | None = None) -> list[dict]:
+def ocr_with_rapidocr(frames: list[tuple[str, float]], lang: str | None = None, use_cls: bool = True) -> list[dict]:
     """Run RapidOCR v3 on each frame and return plain OCR text.
 
-    Uses the default PP-OCRv5 ``ch`` model, which empirically beats the dedicated
+    Uses the default ``ch`` model (PP-OCRv6 small in rapidocr 3.9). Its v5 predecessor empirically beat the dedicated
     ``chinese_cht`` v3 model on Fred's mixed English-ticker + Traditional-Chinese
     screens (11 vs 1 ticker hits on a real Tiger Trade frame, 2026-06-28): the v5
     ``ch`` model reads English tickers cleanly AND Traditional Chinese correctly,
     while the older chinese_cht v3 rec model mangles English. ``lang`` is reserved
     for an explicit override and is currently unused.
+
+    ``use_cls=False`` skips the 180-degree text-line classifier, which flips upright
+    lines on video frames. PPTX/PDF keep it for rotated chart labels.
     """
     try:
         from rapidocr import RapidOCR
@@ -341,7 +344,7 @@ def ocr_with_rapidocr(frames: list[tuple[str, float]], lang: str | None = None) 
         raise RuntimeError('rapidocr is not installed. Install with: pip install "rapidocr>=3.9,<4" onnxruntime') from exc
 
     try:
-        engine = RapidOCR()
+        engine = RapidOCR(params={"Global.use_cls": use_cls})
     except Exception as exc:
         raise RuntimeError(
             "RapidOCR engine construction failed. Likely causes: (1) the ONNX Runtime backend is "
@@ -856,7 +859,7 @@ def main():
         t0 = time.time()
         try:
             if engine == "rapidocr":
-                raw_results = ocr_with_rapidocr(unique_frames)
+                raw_results = ocr_with_rapidocr(unique_frames, use_cls=False)
             elif engine == "apple-vision":
                 raw_results = ocr_with_apple_vision(unique_frames)
             else:
