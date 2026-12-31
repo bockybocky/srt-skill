@@ -43,22 +43,23 @@ fi
 PY="$(command -v python3 || true)"
 if [ -z "$PY" ]; then echo "需要 python3" >&2; exit 1; fi
 
-"$PY" - "$API_KEY" "${MAX_MIN:-}" "$KILL_ALL" <<'PYEOF'
+"$PY" - "$API_KEY" "${MAX_MIN:-}" "$KILL_ALL" "${RUNPOD_API_BASE:-https://api.runpod.io/v2}" <<'PYEOF'
 import datetime
 import json
 import re
 import sys
+import urllib.parse
 import urllib.request
 
-api_key, max_min_raw, kill_all_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+api_key, max_min_raw, kill_all_raw, api_base = sys.argv[1:5]
 max_min = float(max_min_raw) if max_min_raw else None
 kill_all = kill_all_raw == "true"
 HEADERS = {"Authorization": f"Bearer {api_key}", "User-Agent": "runpod-reap/1.0"}
 
 
 def parse_runpod_time(value):
-    """RunPod 回的是 Go 的時間格式：'2026-08-30 03:57:04.316 +0000 UTC'
-    不是 ISO 8601，直接餵給 fromisoformat 會失敗。
+    """RunPod v2 回 '2026-03-13T20:00:00Z'，舊版回 '2026-08-30 03:57:04.316 +0000 UTC'，
+    兩種直接餵給舊版 Python 的 fromisoformat 都會失敗。
 
     解析不出來時回 None。呼叫端必須把 None 當成【危險】而不是【安全】——
     算不出開機多久，代表不知道燒了多少錢。
@@ -79,19 +80,23 @@ def parse_runpod_time(value):
 
 def api(path, method="GET"):
     req = urllib.request.Request(
-        f"https://rest.runpod.io/v1{path}", method=method, headers=HEADERS
+        f"{api_base}{path}", method=method, headers=HEADERS
     )
     return urllib.request.urlopen(req, timeout=20)
 
 
 try:
-    pods = json.loads(api("/pods").read())
+    pods, cursor = [], ""
+    while True:
+        page = json.loads(api("/pods?limit=100" + cursor).read())
+        pods += page["pods"]
+        if not page["pagination"]["hasNextPage"]:
+            break
+        cursor = "&cursor=" + urllib.parse.quote(page["pagination"]["nextCursor"], safe="")
+    # 剛砍掉的機器可能還以 TERMINATED 留在清單裡一陣子
+    pods = [p for p in pods if p["status"] != "TERMINATED"]
 except Exception as exc:
     print(f"🔴 查不到機器清單，無法確認有沒有在燒錢：{exc}")
-    sys.exit(1)
-
-if not isinstance(pods, list):
-    print(f"🔴 回應格式不對：{str(pods)[:200]}")
     sys.exit(1)
 
 if not pods:
@@ -104,7 +109,7 @@ killed = failed = 0
 for pod in pods:
     pod_id = pod.get("id")
     name = pod.get("name", "?")
-    cost = pod.get("costPerHr") or 0
+    cost = pod.get("cost") or 0
     started = parse_runpod_time(pod.get("createdAt"))
 
     if started is None:
@@ -116,7 +121,7 @@ for pod in pods:
         age_text = f"{mins:.1f} 分，約 US${cost * mins / 60:.2f}"
         should_kill = kill_all or (max_min is not None and mins > max_min)
         mark = "🔴" if should_kill else "  "
-        print(f"{mark} {pod_id} ({name}) 已跑 {age_text}，狀態={pod.get('desiredStatus')}")
+        print(f"{mark} {pod_id} ({name}) 已跑 {age_text}，狀態={pod.get('status')}")
 
     if should_kill:
         try:

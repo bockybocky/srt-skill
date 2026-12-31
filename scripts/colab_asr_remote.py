@@ -27,6 +27,8 @@ BREEZE_MODEL_ID = "SoybeanMilk/faster-whisper-Breeze-ASR-25"
 VV_MODEL_ID = "microsoft/VibeVoice-ASR"
 VVC_RELEASE_URL = "https://github.com/Ar4ikov/vibevoice.c/releases/download/v0.5.1/vibevoice.c-0.5.1-linux-x86_64.tar.gz"
 VVC_SHA256_URL = "https://github.com/Ar4ikov/vibevoice.c/releases/download/v0.5.1/vibevoice.c-0.5.1-linux-x86_64.tar.gz.sha256"
+VVC_SOURCE_URL = "https://github.com/Ar4ikov/vibevoice.c.git"
+VVC_EXPECTED_COMMIT = "1338cb00ddef2f13c61361164dee6e8371ff01fe"  # v0.5.1
 VVC_EXPECTED_SHA256 = "2a67b06061b7714c684eb049289599df1ac32b80d36604c8cf847c254ee9e4cc"
 
 # Media over 55 min is cut into ~28-35 min parts: 30 min is the length whose accuracy was measured,
@@ -335,6 +337,19 @@ def ensure_vvc_binary(vv_dir: Path) -> Path:
     return vv_bin
 
 
+def fetch_vvc_source(src: Path) -> None:
+    """Check out the pinned commit into a fresh directory; a moved tag cannot change what we build."""
+    if src.exists():
+        shutil.rmtree(src)
+    git = ["git", "-C", str(src)]
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    subprocess.run([*git, "fetch", "-q", "--depth", "1", VVC_SOURCE_URL, VVC_EXPECTED_COMMIT], check=True)
+    subprocess.run([*git, "checkout", "-q", "FETCH_HEAD"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+    if head != VVC_EXPECTED_COMMIT:
+        raise RuntimeError(f"vibevoice.c source mismatch: actual={head} expected={VVC_EXPECTED_COMMIT}")
+
+
 def ensure_vvc_binary_patched(vv_dir: Path, needs_large_prompt: bool) -> tuple[Path, str]:
     """Return (vv_cli_path, binary_kind).
 
@@ -353,12 +368,7 @@ def ensure_vvc_binary_patched(vv_dir: Path, needs_large_prompt: bool) -> tuple[P
     vv_dir.mkdir(parents=True, exist_ok=True)
     src = vv_dir / "vvc_src"
     build = src / "build"
-    if not src.exists():
-        subprocess.run(
-            ["git", "clone", "--depth", "1", "--branch", "v0.5.1",
-             "https://github.com/Ar4ikov/vibevoice.c.git", str(src)],
-            check=True,
-        )
+    fetch_vvc_source(src)
 
     patches = [
         ("include/vibevoice/inference.h", [("#define VV_HOTWORDS_MAX 1024", "#define VV_HOTWORDS_MAX 16384")]),

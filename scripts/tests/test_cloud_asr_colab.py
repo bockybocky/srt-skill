@@ -667,3 +667,29 @@ def test_malformed_poll_reply_is_never_evaluated(tmp_path: Path) -> None:
     r = _run([str(wav), str(out), "demo", "zh", "--vv"], env)
     assert r.returncode == 1, r.stderr
     assert not marker.exists()
+
+
+def test_vvc_source_is_pinned_and_verified(tmp_path, monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("colab_asr_remote_pin", Path(__file__).resolve().parents[1] / "colab_asr_remote.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    up = tmp_path / "up"
+    git = ["git", "-C", str(up), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", str(up)], check=True)
+    shas = []
+    for text in ("reviewed", "tampered"):
+        (up / "f").write_text(text)
+        subprocess.run([*git, "add", "f"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", text], check=True)
+        shas.append(subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip())
+    subprocess.run([*git, "tag", "v0.5.1"], check=True)
+    subprocess.run([*git, "config", "uploadpack.allowAnySHA1InWant", "true"], check=True)
+    monkeypatch.setattr(mod, "VVC_SOURCE_URL", up.as_uri())
+    monkeypatch.setattr(mod, "VVC_EXPECTED_COMMIT", shas[0])
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "f").write_text("leftover")
+    mod.fetch_vvc_source(src)
+    assert (src / "f").read_text() == "reviewed"

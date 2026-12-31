@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### 修正
+
+- `runpod_reap.sh` 改用 RunPod REST API v2。舊網址 `rest.runpod.io` 已隨 v1 停用，之前這支工具查不到機器、也砍不掉；租機主流程原本就用 v2，不受影響。
+- Colab 遇到長術語表要從原始碼編譯 `vibevoice.c` 時，改成鎖定並核對確切的提交編號，不再只認版本標籤。
+
 ## 1.22.0 - 2027-01-01
 
 ### 新增
