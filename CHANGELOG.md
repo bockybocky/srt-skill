@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### 變更
+
+- Colab 的 VibeVoice 預設改用 `--attn flashinfer`。同一支 6 小時 10 分影片在 T4 的聽寫時間由 98 分鐘降到 87 分鐘，字數與段落幾乎相同、沒有漏段。要換回原本的設 `CLOUD_ASR_COLAB_VV_ATTN=auto`。
+
 ### 修正
 
 - `runpod_reap.sh` 改用 RunPod REST API v2。舊網址 `rest.runpod.io` 已隨 v1 停用，之前這支工具查不到機器、也砍不掉；租機主流程原本就用 v2，不受影響。
