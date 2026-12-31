@@ -353,6 +353,10 @@ def ocr_with_rapidocr(frames: list[tuple[str, float]], lang: str | None = None, 
             f"cache for offline/Docker). Original error: {exc}"
         ) from exc
 
+    from srt_ocr_ane import use_ane
+
+    use_ane(engine)
+
     results = []
     failed = 0
     last_error = None

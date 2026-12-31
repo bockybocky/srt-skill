@@ -115,6 +115,7 @@ def test_rapidocr_importable_success_is_true(monkeypatch):
 
 
 def test_ocr_with_rapidocr_returns_plain_text_for_parse_ocr_outputs(monkeypatch):
+    monkeypatch.delenv("SRT_OCR_ANE_MODEL", raising=False)
     fake_rapidocr = types.ModuleType("rapidocr")
     captured = {}
 
