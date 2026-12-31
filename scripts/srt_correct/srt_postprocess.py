@@ -10,7 +10,9 @@ srt_postprocess.py — LLM 校正後的驗證和修復
   4. 產出品質報告（含仍超長條目數，供人工檢視）
 
 用法:
-    python3 srt_postprocess.py input.srt [output.srt] [--stats] [--strict] [--ref preprocessed.srt] [--terms terms.txt]
+    python3 srt_postprocess.py input.srt [output.srt] [--stats] [--strict] [--ref preprocessed.srt] [--terms terms.txt] [--media 影片或音檔]
+
+--media：拆開過長字幕時從聲音找切點（見 srt_split_align.py）；不給就按字數比例。
 """
 
 import re
@@ -225,14 +227,17 @@ def force_split(entry):
         return [entry]
 
     total_ms = entry["end_ms"] - entry["start_ms"]
-    n = len(parts)
+    lens = [max(len(_strip_punct(p)), 1) for p in parts]
+    total_chars = sum(lens)
     result = []
-    for i, part in enumerate(parts):
+    done = 0
+    for part, length in zip(parts, lens):
         result.append({
-            "start_ms": entry["start_ms"] + (total_ms * i // n),
-            "end_ms": entry["start_ms"] + (total_ms * (i + 1) // n),
+            "start_ms": entry["start_ms"] + (total_ms * done // total_chars),
+            "end_ms": entry["start_ms"] + (total_ms * (done + length) // total_chars),
             "text": part,
         })
+        done += length
     return result
 
 
@@ -425,6 +430,7 @@ def main():
     strict = "--strict" in args
     ref_path = None
     terms_path = None
+    media_path = None
     clean_args = []
     i = 0
     while i < len(args):
@@ -442,12 +448,16 @@ def main():
             terms_path = args[i + 1]
             i += 2
             continue
+        if args[i] == "--media" and i + 1 < len(args):
+            media_path = args[i + 1]
+            i += 2
+            continue
         clean_args.append(args[i])
         i += 1
     args = clean_args
 
     if not args:
-        print("用法: python3 srt_postprocess.py input.srt [output.srt] [--stats] [--strict] [--ref preprocessed.srt] [--terms terms.txt]", file=sys.stderr)
+        print("用法: python3 srt_postprocess.py input.srt [output.srt] [--stats] [--strict] [--ref preprocessed.srt] [--terms terms.txt] [--media 影片或音檔]", file=sys.stderr)
         sys.exit(1)
 
     input_path = args[0]
@@ -573,14 +583,13 @@ def main():
     stripped_residue_count, residue_only_timecodes = strip_tool_call_residue(new_entries)
 
     # Pass 4: 拆分超長字幕（Sonnet 校正後可能產生合併導致的超長條目）
-    split_count = 0
-    split_entries = []
-    for e in new_entries:
-        parts = force_split(e)
-        if len(parts) > 1:
-            split_count += 1
-        split_entries.extend(parts)
-    new_entries = split_entries
+    groups = [force_split(e) for e in new_entries]
+    split_count = sum(len(g) > 1 for g in groups)
+    align_count = 0
+    if media_path:
+        from srt_split_align import align_groups
+        align_count = align_groups(new_entries, groups, media_path)
+    new_entries = [p for g in groups for p in g]
 
     final_stripped_count, final_residue_only_timecodes = strip_tool_call_residue(new_entries)
     stripped_residue_count += final_stripped_count
@@ -616,6 +625,7 @@ def main():
             f"術語保護{term_merge_count}處",
             f"去重{dedup_count}條",
             f"拆超長{split_count}條",
+            f"聲音對齊切點{align_count}條",
             f"仍超長{still_over}條",
             f"時間軸修復{invalid_ts}處",
         ])
