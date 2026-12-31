@@ -1,6 +1,6 @@
 ---
 name: srt
-version: 1.20.1
+version: 1.21.0
 description: >
   影片/音檔一鍵產出校正後的繁體中文字幕（YouTube 下載 → ASR → 預處理 → LLM 校正 → 後處理）。
   當用戶提到「做字幕」「跑字幕」「產字幕」「字幕 xxx」「srt」「這個影片要上字幕」「上字幕」，
@@ -287,6 +287,7 @@ cd "${VIDEO_DIR}" && python3 "${SUBTITLE_DIR}/srt_extract_slides.py" \
 
 **引擎（`--engine`，預設 `auto`）**：
 - `auto`（推薦）：全平台預設 **RapidOCR v3**（純 CPU、跨 macOS/Windows/Linux 含 VM/Docker；用 default `ch` 模型，rapidocr 3.9 是 PP-OCRv6 small，繁中+英文混合一起讀——實測勝專用 `chinese_cht` v3 模型）。安裝 `pip install "rapidocr>=3.9,<4" onnxruntime`。RapidOCR 不可用且在 macOS → 退回 Apple Vision（零安裝）。
+  - Apple 晶片可選用神經引擎認字：設 `SRT_OCR_ANE_MODEL` 指向 `bitsbyteslab/PP-OCRv6-Small-CoreML` 的下載資料夾（需 `coremltools`、macOS 15 以上），log 出現「認字使用 Apple 神經引擎」即生效。CPU 用量約少八成、不佔 GPU；沒設定、載入失敗或中途出錯都自動用 CPU。
 - `--engine apple-vision`：macOS 原生 OCR（零安裝，僅 macOS）。
 - `--engine ollama` / `--engine mlx` 或顯式 `--model`：走 VLM caption（Gemma4:26b Ollama / Qwen3-VL-8B mlx-vlm）—— 會多產散文式畫面描述，但較慢（~10s/幀 vs OCR ~0.5s/幀）。
 > Migration（2026-06-28）：`auto` 從「VLM caption 預設」改為「RapidOCR 預設」。實證 OCR 字面文字對字幕校正品質不輸甚至更好且更省資源（見 wiki `SRT Slide OCR Extraction`）。要舊 VLM 行為請顯式 `--engine ollama` 或給 `--model`。
