@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.20.1 - 2026-12-31
+
+### 修正
+
+- Apple Vision OCR 每張都失敗（`key does not exist`，pyobjc 12.1／macOS 27）：建立辨識請求時的空選項改傳 `None`。
+- 影片畫面的 RapidOCR 關掉「文字行轉正」：它會把正的字誤轉成倒的再讀，日期、數字和整行中文因此讀錯。
+  PPTX／PDF 照舊保留，圖表可能有直放的標籤。
+- 說明更正：rapidocr 3.9 的預設模型是 PP-OCRv6 small，不是 PP-OCRv5。
+
 ## 1.20.0 - 2026-12-31
 
 ### 新增
