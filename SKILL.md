@@ -1,6 +1,6 @@
 ---
 name: srt
-version: 1.19.0
+version: 1.20.0
 description: >
   影片/音檔一鍵產出校正後的繁體中文字幕（YouTube 下載 → ASR → 預處理 → LLM 校正 → 後處理）。
   當用戶提到「做字幕」「跑字幕」「產字幕」「字幕 xxx」「srt」「這個影片要上字幕」「上字幕」，
@@ -62,6 +62,7 @@ ${SUBTITLE_DIR}/
 │   ├── srt_merge_segments.py            # Step 2b: 合併 + 結構性品質 gate（含回條）+ metrics
 │   ├── srt_prepare_review.py            # Step 2c: 抽未變動條目＋組複查 prompt（同樣拆檔＋驗證碼）
 │   ├── srt_postprocess.py               # Step 2c: 後處理（強制拆句等，--terms 指向 DATA_DIR）
+│   ├── srt_split_align.py               # Step 2c: 選用，拆句時從聲音找切點（SRT_ALIGN_BIN）
 │   ├── srt_strip_commentary.py          # Step 2c: 清掉複查 subagent 殘留的判斷文字
 │   ├── srt_learn_terms.py               # Step 3: 術語學習（diff 統計 + 已收錄判斷）
 │   └── terms_austin_v2.txt              # 講者術語表實際位於 ${DATA_DIR}/srt_correct/
@@ -740,13 +741,19 @@ done
    # --ref 只在雲端模式使用（還原被 Sonnet 捏造的時間軸）
    # 本地模式不加 --ref（local LLM 保留原始時間軸，加 --ref 反而會破壞）
    if [ "$LOCAL_MODE" = "true" ]; then
-       python3 "${CORRECT_DIR}/srt_postprocess.py" "<_2c_reviewed.srt>" "<最終輸出路徑>_2c_final.srt" --stats --terms "${TERMS}"
+       python3 "${CORRECT_DIR}/srt_postprocess.py" "<_2c_reviewed.srt>" "<最終輸出路徑>_2c_final.srt" --stats --terms "${TERMS}" --media "<影片或音檔>"
    else
-       python3 "${CORRECT_DIR}/srt_postprocess.py" "<_2c_reviewed.srt>" "<最終輸出路徑>_2c_final.srt" --stats --ref "<preprocessed SRT 路徑>" --terms "${TERMS}"
+       python3 "${CORRECT_DIR}/srt_postprocess.py" "<_2c_reviewed.srt>" "<最終輸出路徑>_2c_final.srt" --stats --ref "<preprocessed SRT 路徑>" --terms "${TERMS}" --media "<影片或音檔>"
    fi && \
    # 第二層保險：postprocess 後再掃一次（含 Type B/C 啟發法，處理 split 殘留）
    python3 "${CORRECT_DIR}/srt_strip_commentary.py" "<最終輸出路徑>_2c_final.srt"
    ```
+
+   **`--media` 與拆句切點**：超過 20 字的條目拆開後，切點預設按字數比例。設了 `SRT_ALIGN_BIN` 就改用 Qwen3 ForcedAligner 從聲音找
+   （神經引擎，不佔 GPU；每條約 2 秒，首次要下載約 900 MB 並編譯）。ASR 走雲端或本地都適用，因為這一步在本機跑。
+   沒設定、非 Apple 晶片、單條失敗或結果不合理，都自動用字數比例，不會中斷；`--stats` 的「聲音對齊切點 N 條」是成功數。
+   安裝：從 [speech-swift](https://github.com/soniqo/speech-swift/releases) 下載 `speech-macos-arm64.tar.gz` 解開（同資料夾的檔案要留在一起），
+   `export SRT_ALIGN_BIN="/path/to/speech"`。連續英文縮寫加數字的條目切點仍可能差到 2 秒。
 
 ### Step 2d: 名詞查證 pass（主 session；sidecar 全缺時自動 no-op）
 
