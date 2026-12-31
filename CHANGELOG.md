@@ -21,6 +21,7 @@
 ### Known issues
 
 - 只有 T4 實測過，所以預設只用 T4。L4、A100、G4 測試當晚都缺卡，要用請自行設 `CLOUD_ASR_COLAB_GPU`。
+- 術語表很長時（實測約 3,000 位元組），一段聽寫可能撞到長度上限。程式會自動對半重跑，內容完整，但那次 30 分鐘音檔花了約 25 分鐘，平常約 7 分鐘。
 - Colab 的 VibeVoice 用 `vibevoice.c` 的 int4 量化，和 Vast／RunPod 的未量化版本不同，還沒有逐一對照過。
 - Colab 帳號可能限制同時只能開一台 GPU。這時 `--vv` 與 `--breeze` 同時送雲端，後開的那個會換到 Vast 或 RunPod。
 
