@@ -3,8 +3,8 @@
 
 Supports:
   --mode breeze : faster-whisper Breeze ASR 25 (float16, identical to cloud_asr.sh)
-  --mode vv     : VibeVoice ASR with silence-aware 40-55 min chunking for >60 min media,
-                  per-part failure/salvage/gap reporting without dropping healthy parts.
+  --mode vv     : VibeVoice ASR with silence-aware ~30 min parts for >55 min media, one split retry per
+                  bad part, and a checkpoint after every part so a rerun can resume.
 """
 from __future__ import annotations
 
@@ -29,8 +29,13 @@ VVC_RELEASE_URL = "https://github.com/Ar4ikov/vibevoice.c/releases/download/v0.5
 VVC_SHA256_URL = "https://github.com/Ar4ikov/vibevoice.c/releases/download/v0.5.1/vibevoice.c-0.5.1-linux-x86_64.tar.gz.sha256"
 VVC_EXPECTED_SHA256 = "2a67b06061b7714c684eb049289599df1ac32b80d36604c8cf847c254ee9e4cc"
 
-MAX_PART_SEC = 3000.0          # 50 min target cap (keeps parts in 40-55 min range)
-LONG_AUDIO_THRESHOLD_SEC = 3300.0  # 55 min
+# Media over 55 min is cut into ~28-35 min parts: 30 min is the length whose accuracy was measured,
+# and shorter parts mean less work lost when one part or the VM fails.
+MAX_PART_SEC = 2100.0
+LONG_AUDIO_THRESHOLD_SEC = 3300.0
+# faster-whisper builds features for the whole file in RAM, so multi-hour Breeze input is cut too.
+BREEZE_LONG_THRESHOLD_SEC = 5400.0
+BREEZE_MAX_PART_SEC = 3600.0
 
 
 def write_json(path: Path, value: object) -> None:
@@ -242,25 +247,40 @@ def run_breeze_worker(args: argparse.Namespace) -> int:
     if isinstance(prompt, str) and prompt:
         transcribe_kwargs["initial_prompt"] = prompt
 
+    audio_seconds = ffprobe_duration(audio_path)
+    cuts: list[float] = []
+    if audio_seconds > BREEZE_LONG_THRESHOLD_SEC:
+        cuts = choose_cut_points(audio_seconds, BREEZE_MAX_PART_SEC, detect_silence_ends(audio_path))
+    ranges = part_ranges(audio_seconds, cuts)
+
     t_inf0 = time.monotonic()
-    segments_iter, info = model.transcribe(str(audio_path), **transcribe_kwargs)
     segments: list[dict[str, object]] = []
-    for seg in segments_iter:
-        words = [
-            {
-                "start": float(w.start),
-                "end": float(w.end),
-                "word": w.word,
-                "probability": float(w.probability),
-            }
-            for w in (seg.words or [])
-        ]
-        segments.append({
-            "start": float(seg.start),
-            "end": float(seg.end),
-            "text": seg.text,
-            "words": words,
-        })
+    with tempfile.TemporaryDirectory(prefix="breezeparts-", dir=str(json_path.parent)) as td:
+        for idx, part in enumerate(ranges, start=1):
+            offset = float(part["start"])
+            source = audio_path
+            if len(ranges) > 1:
+                source = Path(td) / f"part{idx}.wav"
+                cut_part_wav(audio_path, source, offset, float(part["dur"]), sample_rate=16000)
+            segments_iter, _info = model.transcribe(str(source), **transcribe_kwargs)
+            for seg in segments_iter:
+                segments.append({
+                    "start": float(seg.start) + offset,
+                    "end": float(seg.end) + offset,
+                    "text": seg.text,
+                    "words": [
+                        {
+                            "start": float(w.start) + offset,
+                            "end": float(w.end) + offset,
+                            "word": w.word,
+                            "probability": float(w.probability),
+                        }
+                        for w in (seg.words or [])
+                    ],
+                })
+            if len(ranges) > 1:
+                source.unlink()
+            print(f"[colab_asr_remote] breeze part {idx}/{len(ranges)} done, {len(segments)} segments so far", flush=True)
     infer_s = time.monotonic() - t_inf0
 
     write_json(json_path, segments)
@@ -272,7 +292,8 @@ def run_breeze_worker(args: argparse.Namespace) -> int:
             "ctranslate2": ctranslate2.__version__,
             "model_load_s": round(load_s, 3),
             "inference_s": round(infer_s, 3),
-            "audio_duration_s": round(float(info.duration), 3),
+            "audio_duration_s": round(audio_seconds, 3),
+            "parts": len(ranges),
             "segments": len(segments),
         },
     )
@@ -359,8 +380,9 @@ def ensure_vvc_binary_patched(vv_dir: Path, needs_large_prompt: bool) -> tuple[P
         p = src / rel
         txt = p.read_text(encoding="utf-8")
         for old, new in repls:
-            if old in txt:
-                txt = txt.replace(old, new)
+            if old not in txt:
+                raise RuntimeError(f"vibevoice.c prompt patch no longer applies: {rel}: {old}")
+            txt = txt.replace(old, new)
         p.write_text(txt, encoding="utf-8")
 
     cc = subprocess.run(
@@ -402,6 +424,56 @@ def prepare_vv_prompt_terms(prompt: str, max_bytes: int = 15000, max_terms: int 
         else:
             dropped.append(term)
     return ", ".join(kept), kept, dropped
+
+
+def is_hard_failure(issues: list[str]) -> bool:
+    """True when speech is missing outright, not merely a pause worth a look."""
+    return any(k in i for i in issues for k in ("empty output", "request failed", "KV length limit", "trailing gap"))
+
+
+def covered_seconds(segs: list[dict[str, object]]) -> float:
+    return sum(max(0.0, float(s["end"]) - float(s["start"])) for s in segs)
+
+
+def transcribe_with_retry(transcribe, idx: int, start: float, dur: float, silence_ends: list[float]):
+    """Run one part; if it looks bad, rerun it once as two halves and keep whichever covers more speech.
+
+    transcribe(idx, start, dur) -> (segments relative to start, issues). Returns (segments, issues, retried).
+    """
+    segs, issues = transcribe(idx, start, dur)
+    if not issues or dur < 120.0:
+        return segs, issues, False
+    print(f"[colab_asr_remote] part {idx} looks incomplete; retrying it as two halves", flush=True)
+    mid = choose_cut_points(dur, dur / 2 + 1.0, [s - start for s in silence_ends if start < s < start + dur])
+    halves = part_ranges(dur, mid)
+    new_segs: list[dict[str, object]] = []
+    new_issues: list[str] = []
+    for half in halves:
+        h_segs, h_issues = transcribe(idx, start + float(half["start"]), float(half["dur"]))
+        new_issues.extend(h_issues)
+        for seg in h_segs:
+            new_segs.append({
+                "start": round(float(seg["start"]) + float(half["start"]), 3),
+                "end": round(float(seg["end"]) + float(half["start"]), 3),
+                "text": seg["text"],
+            })
+    old_key = (not is_hard_failure(issues), covered_seconds(segs))
+    new_key = (not is_hard_failure(new_issues), covered_seconds(new_segs))
+    if new_key > old_key:
+        return new_segs, new_issues, True
+    return segs, issues, True
+
+
+def load_checkpoint(path: Path, identity: dict[str, object]) -> dict[str, dict[str, object]]:
+    """Healthy parts from an earlier run of the same audio, terms and settings, keyed by range."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("identity") != identity:
+        print("[colab_asr_remote] checkpoint belongs to different audio or settings; ignoring it", flush=True)
+        return {}
+    return {str(p["key"]): p for p in data.get("parts", []) if not is_hard_failure(p["issues"])}
 
 
 def run_vv_vvc(args: argparse.Namespace, request: dict, env_dir: Path, gpu_info: str) -> int:
@@ -481,89 +553,125 @@ def run_vv_vvc(args: argparse.Namespace, request: dict, env_dir: Path, gpu_info:
         "--kv-cache", kv_cache,
         "--max-seq-len", str(max_seq_len),
     ]
+    identity = {
+        "audio_sha256": sha256_file(audio_path),
+        "prompt": prompt_send,
+        "quant": quant,
+        "kv_cache": kv_cache,
+        "max_part_sec": MAX_PART_SEC,
+    }
+    checkpoint_path = env_dir / "vv_checkpoint.json"
+    resumed = load_checkpoint(checkpoint_path, identity) if checkpoint_path.exists() else {}
+
     t_ld0 = time.monotonic()
-    merged: list[dict[str, object]] = []
-    part_reports: list[dict[str, object]] = []
-    failed_parts: list[dict[str, object]] = []
+    done_parts: list[dict[str, object]] = []
 
-    with srv_log.open("w", encoding="utf-8") as logf:
-        proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
-        try:
-            ready = False
-            while time.monotonic() - t_ld0 < 360:
-                if proc.poll() is not None:
-                    raise RuntimeError(f"vv_cli serve exited early (rc={proc.returncode})")
-                try:
-                    if requests.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code == 200:
-                        ready = True
-                        break
-                except Exception:
-                    pass
-                time.sleep(0.5)
-            if not ready:
-                raise RuntimeError("vv_cli serve timed out waiting for /health")
-            load_s = time.monotonic() - t_ld0
+    with srv_log.open("w", encoding="utf-8") as logf, tempfile.TemporaryDirectory(
+        prefix="vvparts-", dir=str(json_path.parent)
+    ) as td:
+        proc: subprocess.Popen | None = None
 
-            with tempfile.TemporaryDirectory(prefix="vvparts-", dir=str(json_path.parent)) as td:
-                for idx, part in enumerate(ranges, start=1):
-                    pwav = Path(td) / f"part{idx}.wav"
-                    cut_part_wav(audio_path, pwav, float(part["start"]), float(part["dur"]), sample_rate=24000)
-                    log_pos_before = srv_log.stat().st_size if srv_log.exists() else 0
-                    t_p0 = time.monotonic()
-                    part_segs: list[dict[str, object]] = []
-                    err_msg = ""
-                    try:
-                        with pwav.open("rb") as fh:
-                            resp = requests.post(
-                                f"http://127.0.0.1:{port}/v1/audio/transcriptions",
-                                files={"file": (pwav.name, fh, "audio/wav")},
-                                data={"response_format": "verbose_json", "prompt": prompt_send},
-                                timeout=3600,
-                            )
-                        resp.raise_for_status()
-                        data = resp.json()
-                        for raw_seg in data.get("segments", []):
-                            if isinstance(raw_seg, dict):
-                                norm = normalize_segment(raw_seg, 0.0)
-                                if norm is not None:
-                                    part_segs.append(norm)
-                    except Exception as exc:
-                        err_msg = f"{type(exc).__name__}: {exc}"
-                        print(f"WARNING: VibeVoice part {idx}/{len(ranges)} failed ({err_msg})", file=sys.stderr, flush=True)
-                    p_elapsed = time.monotonic() - t_p0
-                    log_delta = ""
-                    if srv_log.exists():
-                        with srv_log.open("rb") as lf:
-                            lf.seek(log_pos_before)
-                            log_delta = lf.read().decode("utf-8", errors="replace")
-                    issues = check_part_anomalies(idx, float(part["dur"]), part_segs, log_delta=log_delta)
-                    if err_msg:
-                        issues.insert(0, f"part {idx}: {err_msg}")
-                    if issues:
-                        for iss in issues:
-                            print(f"WARNING: {iss}", file=sys.stderr, flush=True)
-                        failed_parts.append({"part": idx, "offset": part["start"], "dur": part["dur"], "issues": issues})
-                    offset = float(part["start"])
-                    for seg in part_segs:
-                        merged.append({
-                            "start": round(float(seg["start"]) + offset, 3),
-                            "end": round(float(seg["end"]) + offset, 3),
-                            "text": str(seg["text"]),
-                        })
-                    part_reports.append({
-                        "part": idx, "offset": offset, "dur": float(part["dur"]),
-                        "segments": len(part_segs), "seconds": round(p_elapsed, 2), "issues": issues,
-                    })
-                    # Checkpoint merged results after every completed part
-                    if merged:
-                        write_json(json_path, stitch_segments(sorted(merged, key=lambda x: (float(x["start"]), float(x["end"])))))
-        finally:
-            if proc.poll() is None:
+        def stop_server() -> None:
+            if proc is not None and proc.poll() is None:
                 proc.terminate()
                 try:
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait()
+
+        def ensure_server() -> None:
+            nonlocal proc
+            if proc is not None and proc.poll() is None:
+                return
+            if proc is not None:
+                print(f"WARNING: vv_cli serve died (rc={proc.returncode}); restarting it", file=sys.stderr, flush=True)
+            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 360:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"vv_cli serve exited early (rc={proc.returncode})")
+                try:
+                    if requests.get(f"http://127.0.0.1:{port}/health", timeout=2).status_code == 200:
+                        return
+                except requests.RequestException:
+                    pass
+                time.sleep(0.5)
+            raise RuntimeError("vv_cli serve timed out waiting for /health")
+
+        def transcribe(idx: int, start: float, dur: float) -> tuple[list[dict[str, object]], list[str]]:
+            pwav = Path(td) / "part.wav"
+            segs: list[dict[str, object]] = []
+            err_msg = ""
+            log_pos = srv_log.stat().st_size
+            try:
+                cut_part_wav(audio_path, pwav, start, dur, sample_rate=24000)
+                ensure_server()
+                with pwav.open("rb") as fh:
+                    resp = requests.post(
+                        f"http://127.0.0.1:{port}/v1/audio/transcriptions",
+                        files={"file": (pwav.name, fh, "audio/wav")},
+                        data={"response_format": "verbose_json", "prompt": prompt_send},
+                        timeout=max(600.0, dur),
+                    )
+                resp.raise_for_status()
+                for raw_seg in resp.json().get("segments", []):
+                    norm = normalize_segment(raw_seg, 0.0) if isinstance(raw_seg, dict) else None
+                    if norm is not None:
+                        segs.append(norm)
+            except Exception as exc:
+                err_msg = f"{type(exc).__name__}: {exc}"
+                # A timed-out request keeps the only slot busy, so start the next one on a fresh server.
+                stop_server()
+            with srv_log.open("rb") as lf:
+                lf.seek(log_pos)
+                log_delta = lf.read().decode("utf-8", errors="replace")
+            issues = check_part_anomalies(idx, dur, segs, log_delta=log_delta)
+            if err_msg:
+                issues.insert(0, f"part {idx}: request failed: {err_msg}")
+            for iss in issues:
+                print(f"WARNING: {iss}", file=sys.stderr, flush=True)
+            return segs, issues
+
+        try:
+            if len(resumed) < len(ranges):
+                ensure_server()
+            load_s = time.monotonic() - t_ld0
+            for idx, part in enumerate(ranges, start=1):
+                start, dur = float(part["start"]), float(part["dur"])
+                key = f"{start:.3f}+{dur:.3f}"
+                if key in resumed:
+                    done_parts.append(resumed[key])
+                    print(f"[colab_asr_remote] vv part {idx}/{len(ranges)} reused from checkpoint", flush=True)
+                else:
+                    t_p0 = time.monotonic()
+                    segs, issues, retried = transcribe_with_retry(transcribe, idx, start, dur, silence_ends)
+                    seconds = round(time.monotonic() - t_p0, 2)
+                    done_parts.append({
+                        "key": key, "part": idx, "offset": start, "dur": dur, "seconds": seconds,
+                        "retried": retried, "issues": issues, "segments": segs,
+                    })
+                    print(f"[colab_asr_remote] vv part {idx}/{len(ranges)} done: {len(segs)} segments in {seconds}s", flush=True)
+                write_json(checkpoint_path, {"identity": identity, "parts": done_parts})
+        finally:
+            stop_server()
+
+    merged: list[dict[str, object]] = []
+    part_reports: list[dict[str, object]] = []
+    failed_parts: list[dict[str, object]] = []
+    for p in done_parts:
+        for seg in p["segments"]:
+            merged.append({
+                "start": round(float(seg["start"]) + float(p["offset"]), 3),
+                "end": round(float(seg["end"]) + float(p["offset"]), 3),
+                "text": str(seg["text"]),
+            })
+        part_reports.append({**{k: v for k, v in p.items() if k not in ("key", "segments")}, "segments": len(p["segments"])})
+        if p["issues"]:
+            failed_parts.append({
+                "part": p["part"], "offset": p["offset"], "dur": p["dur"],
+                "issues": p["issues"], "missing": is_hard_failure(p["issues"]),
+            })
 
     if not merged:
         raise RuntimeError(f"All VibeVoice parts failed or produced 0 segments: {failed_parts}")

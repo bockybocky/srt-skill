@@ -28,6 +28,8 @@ COLAB_RETRY_WAIT_SECONDS="${CLOUD_ASR_COLAB_RETRY_WAIT_SECONDS:-15}"
 COLAB_VV_QUANT="${CLOUD_ASR_COLAB_VV_QUANT:-int4}"
 COLAB_VV_ATTN="${CLOUD_ASR_COLAB_VV_ATTN:-auto}"
 COLAB_VV_KV_CACHE="${CLOUD_ASR_COLAB_VV_KV_CACHE:-fp16}"
+COLAB_POLL_SECONDS="${CLOUD_ASR_COLAB_POLL_SECONDS:-20}"
+COLAB_LOST_CONTACT_SECONDS="${CLOUD_ASR_COLAB_LOST_CONTACT_SECONDS:-900}"
 FLAC_COMPRESSION_LEVEL="${FLAC_COMPRESSION_LEVEL:-12}"
 
 REMOTE_BREEZE_MODEL_ID="SoybeanMilk/faster-whisper-Breeze-ASR-25"
@@ -217,7 +219,6 @@ SESSION_BOOT_ATTEMPTED=false
 SESSION_CREATED=false
 SESSION_TERMINATED=false
 CLEANUP_IN_PROGRESS=false
-INFERENCE_STARTED=false
 TERMINATE_LAST_ERROR=""
 
 # rc: 0=listed, 1=not listed, 2=query failed
@@ -514,12 +515,84 @@ colab_ssh() {
 
 colab_scp_upload() {
     local local_file="$1" remote_file="$2"
-    maybe_timeout 600 "$SCP_BIN" -F "$COLAB_SSH_DIR/config" -i "$SSH_PRIVATE_KEY" "$local_file" "root@colab:${remote_file}"
+    # A 7-hour FLAC is several hundred MB: allow down to ~0.5 MB/s instead of a flat 10 minutes.
+    local secs=$(( $(wc -c <"$local_file") / 500000 + 600 ))
+    maybe_timeout "$secs" "$SCP_BIN" -F "$COLAB_SSH_DIR/config" -i "$SSH_PRIVATE_KEY" "$local_file" "root@colab:${remote_file}"
 }
 
 colab_scp_download() {
     local remote_file="$1" local_file="$2"
     maybe_timeout 300 "$SCP_BIN" -F "$COLAB_SSH_DIR/config" -i "$SSH_PRIVATE_KEY" "root@colab:${remote_file}" "$local_file"
+}
+
+# Run a command in the background and wait, so INT/TERM act at once instead of after it returns.
+run_interruptible() {
+    local rc=0
+    "$@" &
+    ACTIVE_CHILD_PID=$!
+    wait "$ACTIVE_CHILD_PID" || rc=$?
+    ACTIVE_CHILD_PID=""
+    return "$rc"
+}
+
+# The ASR job runs detached on the VM and leaves a log plus an exit code. A multi-hour job therefore
+# survives a dropped connection; this loop just reconnects and keeps reading.
+colab_run_remote_job() {
+    local job_cmd="$1" deadline="$2"
+    local run_log="${REMOTE_ENV_DIR}/run.log" rc_file="${REMOTE_ENV_DIR}/exit_code" started="${REMOTE_ENV_DIR}/started"
+    local poll_out="${TMP_DIR}/poll.txt" offset=0 last_ok now state size parts parts_seen=0 try=1
+
+    # The "started" marker makes a retry after an unclear reply harmless.
+    until run_interruptible colab_ssh 60 "if [ ! -e ${started} ]; then touch ${started}; setsid nohup sh -c '${job_cmd} >${run_log} 2>&1; echo \$? >${rc_file}.tmp; mv ${rc_file}.tmp ${rc_file}' </dev/null >/dev/null 2>&1 & fi"; do
+        [[ "$try" -lt 5 ]] || { error "could not start the ASR job on [$SESSION_NAME]"; return 1; }
+        try=$((try + 1))
+        run_interruptible sleep "$COLAB_POLL_SECONDS"
+        colab_master_ensure || true
+    done
+
+    last_ok="$(date +%s)"
+    while :; do
+        run_interruptible sleep "$COLAB_POLL_SECONDS"
+        now="$(date +%s)"
+        if run_interruptible colab_ssh 60 "echo SRT_POLL \$(cat ${rc_file} 2>/dev/null || echo RUNNING) \$(stat -c %s ${run_log} 2>/dev/null || echo 0) \$(grep -c 'vv part .*\(done:\|reused\)' ${run_log} 2>/dev/null); tail -c +$((offset + 1)) ${run_log} 2>/dev/null | head -c 200000" >"$poll_out" 2>/dev/null \
+            && [[ "$(head -n 1 "$poll_out")" == "SRT_POLL "* ]]; then
+            [[ $((now - last_ok)) -lt 120 ]] || info "reconnected to [$SESSION_NAME]; the job kept running"
+            last_ok="$now"
+            IFS=' ' read -r _ state size parts <<<"$(head -n 1 "$poll_out")"
+            if [[ "$size" -gt "$offset" ]]; then
+                tail -n +2 "$poll_out" | grep -E '^(WARNING|\[colab_asr_remote\]|Traceback|[A-Za-z]*Error)' || true
+                offset=$(( size - offset > 200000 ? offset + 200000 : size ))
+            fi
+            if [[ "${parts:-0}" -gt "$parts_seen" ]]; then
+                parts_seen="$parts"
+                colab_save_checkpoint
+            fi
+            if [[ "$state" != RUNNING ]]; then
+                [[ "$state" == 0 ]] && return 0
+                error "remote ASR exited with ${state}; log tail:"
+                tail -n 15 "$poll_out" >&2 || true
+                return 1
+            fi
+        else
+            info "lost contact with [$SESSION_NAME] for $((now - last_ok))s; reconnecting"
+            if [[ $((now - last_ok)) -ge "$COLAB_LOST_CONTACT_SECONDS" ]]; then
+                error "no contact with [$SESSION_NAME] for ${COLAB_LOST_CONTACT_SECONDS}s; giving up"
+                return 1
+            fi
+            colab_master_ensure || true
+        fi
+        if [[ "$now" -ge "$deadline" ]]; then
+            error "remote ASR exceeded ${COLAB_TIMEOUT_SECONDS}s"
+            return 1
+        fi
+    done
+}
+
+colab_save_checkpoint() {
+    [[ "$ASR_MODE" == vv ]] || return 0
+    if colab_scp_download "${REMOTE_ENV_DIR}/vv_checkpoint.json" "${LOCAL_CHECKPOINT}.tmp" >/dev/null 2>&1; then
+        mv "${LOCAL_CHECKPOINT}.tmp" "$LOCAL_CHECKPOINT"
+    fi
 }
 
 # ---------- Provision GPU within 5-minute window ----------
@@ -674,7 +747,14 @@ PY
 colab_ssh 60 "mkdir -p ${REMOTE_WORK_DIR} ${REMOTE_ENV_DIR}" || die "failed to prepare remote workspace on Colab" 1
 colab_scp_upload "$SCRIPT_DIR/colab_asr_remote.py" "$REMOTE_SCRIPT_PATH" || die "failed to upload colab_asr_remote.py" 1
 colab_scp_upload "$LOCAL_REQ_PATH" "$REMOTE_REQ_PATH" || die "failed to upload asr_request.json" 1
-colab_scp_upload "$LOCAL_FLAC_PATH" "$REMOTE_FLAC_PATH" || die "failed to upload audio FLAC" 1
+run_interruptible colab_scp_upload "$LOCAL_FLAC_PATH" "$REMOTE_FLAC_PATH" \
+    || run_interruptible colab_scp_upload "$LOCAL_FLAC_PATH" "$REMOTE_FLAC_PATH" \
+    || die "failed to upload audio FLAC" 1
+LOCAL_CHECKPOINT="${OUTPUT_DIR}/${BASENAME}.vv.partial.json"
+if [[ "$ASR_MODE" == vv && -s "$LOCAL_CHECKPOINT" ]]; then
+    info "found $LOCAL_CHECKPOINT from an earlier run; finished parts will be reused"
+    colab_scp_upload "$LOCAL_CHECKPOINT" "${REMOTE_ENV_DIR}/vv_checkpoint.json" || die "failed to upload checkpoint" 1
+fi
 
 # Fault injection hook BEFORE inference starts (for live failure-teardown verification; must NOT return 75)
 if [[ "${CLOUD_ASR_FAIL_STEP:-}" == "6" || ( "$ASR_MODE" == "vv" && "${CLOUD_VV_FAIL_STEP:-}" == "inference" ) ]]; then
@@ -682,15 +762,19 @@ if [[ "${CLOUD_ASR_FAIL_STEP:-}" == "6" || ( "$ASR_MODE" == "vv" && "${CLOUD_VV_
 fi
 
 # ---------- Execute remote ASR (past this point, failures NEVER return 75) ----------
-INFERENCE_STARTED=true
 info "running Colab ${ASR_MODE} ASR on [${SESSION_NAME}] (GPU=${BOOTED_GPU}, timeout=${COLAB_TIMEOUT_SECONDS}s)"
+if command -v caffeinate >/dev/null 2>&1; then
+    caffeinate -i -w "$SCRIPT_PID" </dev/null >/dev/null 2>&1 &
+fi
 infer_rc=0
-colab_ssh "$COLAB_TIMEOUT_SECONDS" \
-    "python3 -u ${REMOTE_SCRIPT_PATH} --mode ${ASR_MODE} --request-json ${REMOTE_REQ_PATH} --env-dir ${REMOTE_ENV_DIR} --session-name ${SESSION_NAME}" &
-ACTIVE_CHILD_PID=$!
-wait "$ACTIVE_CHILD_PID" || infer_rc=$?
-ACTIVE_CHILD_PID=""
+colab_run_remote_job \
+    "python3 -u ${REMOTE_SCRIPT_PATH} --mode ${ASR_MODE} --request-json ${REMOTE_REQ_PATH} --env-dir ${REMOTE_ENV_DIR} --session-name ${SESSION_NAME}" \
+    "$(( $(date +%s) + COLAB_TIMEOUT_SECONDS ))" || infer_rc=$?
 if [[ "$infer_rc" -ne 0 ]]; then
+    colab_save_checkpoint
+    if [[ "$ASR_MODE" == vv && -s "$LOCAL_CHECKPOINT" ]]; then
+        error "finished parts are saved in $LOCAL_CHECKPOINT; run the same command again to continue from there"
+    fi
     die "Colab ${ASR_MODE} ASR failed on [${SESSION_NAME}] (exit=${infer_rc})" 1
 fi
 
@@ -702,7 +786,7 @@ if [[ "$ASR_MODE" == "vv" ]]; then
     [[ "$VV_JSON_ENABLED" == true ]] && LOCAL_VV_JSON="${OUTPUT_DIR}/${BASENAME}_vibevoice.json"
 
     colab_scp_download "$REMOTE_JSON_PATH" "$LOCAL_RAW_JSON" || die "failed to download VV raw JSON" 1
-    for ev_name in pod_id.txt nvidia-smi.txt terms_sent.txt vv_env.json vv_run.json; do
+    for ev_name in pod_id.txt nvidia-smi.txt terms_sent.txt vv_env.json vv_run.json run.log; do
         colab_scp_download "${REMOTE_ENV_DIR}/${ev_name}" "${OUTPUT_DIR}/env/${ev_name}" || true
     done
 
@@ -722,6 +806,24 @@ PY
     python3 "$SCRIPT_DIR/cloud_to_srt.py" vv "$LOCAL_RAW_JSON" "$LOCAL_VV_JSON"
     info "rendering VibeVoice SRT via cloud_to_srt.py"
     python3 "$SCRIPT_DIR/cloud_to_srt.py" breeze "$LOCAL_VV_JSON" "$LOCAL_SRT_PATH"
+    MISSING_PARTS="$(python3 - "${OUTPUT_DIR}/env/vv_run.json" <<'PY'
+import json, pathlib, sys
+def ts(s):
+    s = int(s)
+    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+print(", ".join(f"{ts(p['offset'])}-{ts(p['offset'] + p['dur'])}" for p in data.get("failed_parts") or [] if p.get("missing")))
+PY
+)" || die "cannot read vv_run.json; completeness of $LOCAL_SRT_PATH is unknown" 1
+    if [[ -n "$MISSING_PARTS" ]]; then
+        # Evidence of an incomplete run must not block the rerun that fills the holes.
+        colab_save_checkpoint
+        for ev_name in pod_id.txt nvidia-smi.txt terms_sent.txt vv_env.json; do
+            rm -f "${OUTPUT_DIR}/env/${ev_name}"
+        done
+        die "VibeVoice output is INCOMPLETE at ${MISSING_PARTS}; kept $LOCAL_SRT_PATH. Run the same command again to redo only those parts" 1
+    fi
+    rm -f "$LOCAL_CHECKPOINT"
     info "completed Colab VV ASR: $LOCAL_SRT_PATH"
 else
     LOCAL_JSON_PATH="${OUTPUT_DIR}/${BASENAME}.cloud.json"

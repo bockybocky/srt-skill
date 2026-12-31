@@ -127,12 +127,23 @@ if [[ "$remote_cmd" == *"nvidia-smi"* ]]; then
     echo "Tesla T4"
     exit 0
 fi
-if [[ "$remote_cmd" == *"colab_asr_remote.py"* ]]; then
-    if [[ "${FAKE_INFER_FAIL:-0}" == "1" ]]; then
-        echo "remote inference failed" >&2
-        exit 1
+if [[ "$remote_cmd" == *"echo SRT_POLL"* ]]; then
+    n=$(cat "$FAKE_REMOTE_DIR/polls" 2>/dev/null || echo 0)
+    echo $((n + 1)) >"$FAKE_REMOTE_DIR/polls"
+    if [[ "$n" -lt "${FAKE_POLL_DROP:-0}" ]]; then
+        exit 255
     fi
+    echo "SRT_POLL $(cat "$FAKE_REMOTE_DIR/env/exit_code" 2>/dev/null || echo RUNNING) 0 ${FAKE_PARTS_DONE:-0}"
+    exit 0
+fi
+if [[ "$remote_cmd" == *"colab_asr_remote.py"* ]]; then
     mkdir -p "$FAKE_REMOTE_DIR/env"
+    if [[ "${FAKE_INFER_FAIL:-0}" == "1" ]]; then
+        [[ -z "${FAKE_CHECKPOINT:-}" ]] || printf '%s\n' "$FAKE_CHECKPOINT" >"$FAKE_REMOTE_DIR/env/vv_checkpoint.json"
+        echo 1 >"$FAKE_REMOTE_DIR/env/exit_code"
+        exit 0
+    fi
+    echo 0 >"$FAKE_REMOTE_DIR/env/exit_code"
     if [[ "$remote_cmd" == *"--mode vv"* ]]; then
         printf '%s\n' "$FAKE_VV_RAW_JSON" >"$FAKE_REMOTE_DIR/${FAKE_BASENAME}.vv.raw.json"
         printf '%s\n' "$FAKE_VV_RUN_JSON" >"$FAKE_REMOTE_DIR/env/vv_run.json"
@@ -219,6 +230,7 @@ def _setup_harness(tmp_path: Path, extra_env: dict[str, str] | None = None, base
         "CLOUD_ASR_COLAB_SCP_BIN": str(fake_scp),
         "CLOUD_ASR_COLAB_SETTINGS_FILE": str(settings),
         "CLOUD_ASR_COLAB_KEEPALIVE_SEC": "60",
+        "CLOUD_ASR_COLAB_POLL_SECONDS": "0.1",
         "CLOUD_ASR_COLAB_PROVISION_TIMEOUT_SECONDS": "3",
         "CLOUD_ASR_COLAB_RETRY_WAIT_SECONDS": "1",
         "CLOUD_ASR_COLAB_TERMINATE_BACKOFF_SECONDS": "0",
@@ -553,3 +565,89 @@ def test_review_1_seq_len_computed_sufficiently_for_over_60min_audio() -> None:
     assert mod.compute_vv_max_seq_len(3300.0) >= 53248
 
 
+def _remote_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("colab_asr_remote", SCRIPTS / "colab_asr_remote.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_long_dropped_connection_does_not_kill_the_job(tmp_path: Path) -> None:
+    wav, out, env = _setup_harness(tmp_path, {"FAKE_POLL_DROP": "3"})
+    r = _run([str(wav), str(out), "demo", "zh", "--vv"], env)
+    assert r.returncode == 0, r.stderr
+    assert "lost contact" in r.stderr
+    assert (out / "demo_vibevoice.srt").exists()
+    starts = [line for line in (tmp_path / "ssh.log").read_text(encoding="utf-8").splitlines() if "setsid" in line]
+    assert len(starts) == 1
+
+
+def test_long_contact_lost_for_good_gives_up_and_stops_vm(tmp_path: Path) -> None:
+    wav, out, env = _setup_harness(tmp_path, {"FAKE_POLL_DROP": "9999", "CLOUD_ASR_COLAB_LOST_CONTACT_SECONDS": "1"})
+    r = _run([str(wav), str(out), "demo", "zh", "--vv"], env)
+    assert r.returncode == 1, r.stderr
+    assert (tmp_path / "colab.state").read_text(encoding="utf-8").strip() == ""
+
+
+def test_long_failure_keeps_finished_parts_and_rerun_uploads_them(tmp_path: Path) -> None:
+    wav, out, env = _setup_harness(tmp_path, {"FAKE_INFER_FAIL": "1", "FAKE_CHECKPOINT": '{"parts": ["kept"]}'})
+    r = _run([str(wav), str(out), "demo", "zh", "--vv"], env)
+    partial = out / "demo.vv.partial.json"
+    assert r.returncode == 1
+    assert "kept" in partial.read_text(encoding="utf-8")
+    assert "run the same command again" in r.stderr
+
+    (tmp_path / "remote" / "env" / "vv_checkpoint.json").unlink()
+    env["FAKE_INFER_FAIL"] = "0"
+    r = _run([str(wav), str(out), "demo", "zh", "--vv"], env)
+    assert r.returncode == 0, r.stderr
+    assert "kept" in (tmp_path / "remote" / "env" / "vv_checkpoint.json").read_text(encoding="utf-8")
+    assert not partial.exists()
+
+
+def test_long_missing_part_fails_with_time_range_and_can_be_rerun(tmp_path: Path) -> None:
+    bad = {"part": 3, "offset": 3600.0, "dur": 1800.0, "issues": ["part 3: empty output"], "missing": True}
+    wav, out, env = _setup_harness(tmp_path, {"FAKE_VV_RUN_JSON": json.dumps({"failed_parts": [bad]})})
+    r = _run([str(wav), str(out), "demo", "zh", "--vv"], env)
+    assert r.returncode == 1
+    assert "01:00:00-01:30:00" in r.stderr
+    assert (out / "demo_vibevoice.srt").exists()
+    env["FAKE_VV_RUN_JSON"] = json.dumps({"failed_parts": []})
+    assert _run([str(wav), str(out), "demo", "zh", "--vv"], env).returncode == 0
+
+
+def test_long_seven_hours_is_cut_into_tested_lengths_that_cover_everything() -> None:
+    mod = _remote_module()
+    total = 7 * 3600.0
+    ranges = mod.part_ranges(total, mod.choose_cut_points(total, mod.MAX_PART_SEC, [i * 7.3 for i in range(1, 3400)]))
+    assert ranges[0]["start"] == 0.0 and ranges[-1]["end"] == total
+    assert all(a["end"] == b["start"] for a, b in zip(ranges, ranges[1:]))
+    assert all(1500.0 < r["dur"] < 2200.0 for r in ranges)
+
+
+def test_long_bad_part_is_retried_as_halves_with_correct_times() -> None:
+    mod = _remote_module()
+    calls = []
+
+    def transcribe(idx, start, dur):
+        calls.append((start, dur))
+        if dur > 1000:
+            return [], ["part 2: empty output"]
+        return [{"start": 1.0, "end": dur - 1.0, "text": "x"}], []
+
+    segs, issues, retried = mod.transcribe_with_retry(transcribe, 2, 1800.0, 1800.0, [2690.0])
+    assert retried and issues == []
+    assert calls == [(1800.0, 1800.0), (1800.0, 890.0), (2690.0, 910.0)]
+    assert [s["start"] for s in segs] == [1.0, 891.0]
+
+
+def test_long_checkpoint_only_reused_for_same_audio_and_only_healthy_parts(tmp_path: Path) -> None:
+    mod = _remote_module()
+    path = tmp_path / "c.json"
+    path.write_text(json.dumps({"identity": {"a": 1}, "parts": [
+        {"key": "good", "issues": []}, {"key": "bad", "issues": ["part 2: empty output"]},
+    ]}), encoding="utf-8")
+    assert set(mod.load_checkpoint(path, {"a": 1})) == {"good"}
+    assert mod.load_checkpoint(path, {"a": 2}) == {}

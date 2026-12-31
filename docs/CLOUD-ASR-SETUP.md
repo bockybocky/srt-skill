@@ -49,8 +49,8 @@
    ```
 2. 準備一把 `ed25519` 或 `ecdsa` SSH 金鑰（Colab 拒收 `ssh-rsa`），預設讀取 `~/.ssh/id_ed25519`（可用 `SSH_PRIVATE_KEY` 覆寫）。
 3. 選卡規則：
-   - `--breeze` 預設依序試 `L4,T4,A100`（可用 `CLOUD_ASR_COLAB_BREEZE_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 覆寫）。
-   - `--vv` 依環境變數 `CLOUD_ASR_COLAB_VV_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 依序嘗試，於 5 分鐘內往下遞補；開不到才回 75 換 Vast。
+   - `--breeze` 預設只用已實測的 `T4`（可用 `CLOUD_ASR_COLAB_BREEZE_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 覆寫）。
+   - `--vv` 預設同樣只用 `T4`；用 `CLOUD_ASR_COLAB_VV_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 指定多張卡時依序嘗試，於 5 分鐘內往下遞補；開不到才回 75 換 Vast。
 4. 隔離與手動關機：`--vv`（`srt-vv-*`）與 `--breeze`（`srt-breeze-*`）各自獨立命名，不會互相關機。若異常中斷，手動檢查並關機：
    ```bash
    colab sessions
@@ -253,6 +253,7 @@ colab usage   # sign in and check compute unit balance
 - `--vv` and `--breeze` use separate session names (`srt-vv-*` / `srt-breeze-*`) so concurrent runs never stop each other.
 - Override GPU preference order via `CLOUD_ASR_COLAB_GPU`, `CLOUD_ASR_COLAB_VV_GPUS`, or `CLOUD_ASR_COLAB_BREEZE_GPUS`.
 - Manual check and teardown: `colab sessions` and `colab stop -s <session_name>`.
+- **Multi-hour media**: `--vv` cuts anything over 55 minutes into ~30-minute parts at pauses and retries a bad part once as two halves. The job runs detached on the VM, so a dropped connection does not kill it. Finished parts are saved locally as `<basename>.vv.partial.json`; after a failure, run the same command again and only the missing parts are redone. If speech is still missing, the command exits non-zero and prints the time range.
 
 ### What still runs locally
 

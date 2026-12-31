@@ -112,6 +112,7 @@ ${SUBTITLE_DIR}/
 - **ASR 引擎**：**預設 `mlx`（本地 Apple Silicon）**。用戶提到「跑雲端」「上雲」→ `--engine=cloud`（**Colab → Vast → RunPod**，其中 `--vv` 與 `--breeze` 先走 Colab，`--largev3` 跳過 Colab 從 Vast 開始）；明確指定 `--engine=colab`、`--engine=vast`、`--engine=runpod` 時只用那一家、不自動換
   （也可用 `SRT_ASR_ENGINE` 環境變數）。
   **換家規則**：`cloud` 依序嘗試 Colab → Vast → RunPod，只有前一家以結束碼 **75**（未設定、未登入、點數不足、開不到可用 GPU、SSH 或 CUDA 驗不過，且已開機器皆確認關機）結束時才換下一家。辨識開始後的錯誤、或機器關不掉（可能還在計費）都**不換家**。
+  **Colab 跑長片（5～7 小時也適用）**：`--vv` 超過 55 分鐘會在停頓處切成約 30 分鐘一段，壞段自動對半重跑一次；連線中斷不影響遠端工作。做完的段落存在輸出資料夾的 `<basename>.vv.partial.json`，失敗後**重下同一條指令就會接著跑**，不要刪這個檔、也不要換輸出資料夾。訊息出現 `INCOMPLETE` 代表那個時間範圍缺字幕，要補跑，不能直接進 Step 2b。
   **Google Colab**（`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`）：透過 `google-colab-cli` 開機，支援 `--vv`（VibeVoice）與 `--breeze`（Breeze ASR 25），不支援 `--largev3`。兩種模式使用獨立 session 名稱（`srt-vv-*`、`srt-breeze-*`），同時執行不會互相關機。選卡依環境變數或預設清單於 5 分鐘內往下遞補；手動確認／關機：`colab sessions` 與 `colab stop -s <session>`。Vast 單台 SSH publickey 被拒改為換下一台（帳號金鑰已確認正確）。
   雲端接 `--breeze` 與不帶旗標的 large-v3（1.10.1 起 subtitle.sh 會送 `--largev3`；
   之前沒送旗標才被拒，不是雲端不支援）；`--turbo` 雲端仍直接報錯。
