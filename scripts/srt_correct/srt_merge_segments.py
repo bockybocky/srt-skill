@@ -116,13 +116,14 @@ SWAP_MIN_CHARS = 4
 SWAP_MAX_OWN_SIMILARITY = 0.45
 
 
-def neighbor_swap_examples(input_entries, output_entries, min_chars=SWAP_MIN_CHARS):
-    def normalize(text):
-        return "".join(
-            char for char in text
-            if not char.isspace() and not unicodedata.category(char).startswith("P")
-        ).lower()
+def normalize(text):
+    return "".join(
+        char for char in text
+        if not char.isspace() and not unicodedata.category(char).startswith("P")
+    ).lower()
 
+
+def neighbor_swap_examples(input_entries, output_entries, min_chars=SWAP_MIN_CHARS):
     originals = {
         entry["start_ms"]: normalize(entry_text(entry)) for entry in input_entries
     }
@@ -151,6 +152,46 @@ def neighbor_swap_examples(input_entries, output_entries, min_chars=SWAP_MIN_CHA
             if len(examples) >= 5:
                 break
     return examples[:5]
+
+
+SHIFT_MIN_RUN = 3
+SHIFT_MAX_DISTANCE = 3
+SHIFT_MAX_OWN_KEPT = 0.5
+SHIFT_MIN_SIMILARITY = 0.7
+
+
+def neighbor_shift_examples(input_entries, output_entries):
+    """連續多條都換成前後 1–3 條的句子（整串早出或晚出）；自己的原文還在的是合併，不算。"""
+    originals = [normalize(entry_text(entry)) for entry in input_entries]
+    position = {entry["start_ms"]: i for i, entry in enumerate(input_entries)}
+    examples, run, run_direction = [], [], 0
+    for entry in output_entries:
+        i = position.get(entry["start_ms"])
+        text = normalize(entry_text(entry))
+        if i is None or min(len(text), len(originals[i])) < SWAP_MIN_CHARS:
+            continue  # 太短判斷不了：不算，也不中斷
+        matcher = SequenceMatcher(None, originals[i], text, autojunk=False)
+        kept = sum(m.size for m in matcher.get_matching_blocks() if m.size > 1) / len(originals[i])
+        direction = 0
+        if kept < SHIFT_MAX_OWN_KEPT:
+            similarity, distance = max((
+                (SequenceMatcher(None, text, originals[i + d], autojunk=False).ratio(), d)
+                for d in range(-SHIFT_MAX_DISTANCE, SHIFT_MAX_DISTANCE + 1)
+                if d and 0 <= i + d < len(originals)
+            ), default=(0, 0))
+            if similarity >= SHIFT_MIN_SIMILARITY:
+                direction = 1 if distance > 0 else -1
+        if direction != run_direction:
+            if len(run) >= SHIFT_MIN_RUN:
+                examples += run[:SHIFT_MIN_RUN]
+            run, run_direction = [], direction
+        if direction:
+            run.append(
+                f"{ms_to_ts(entry['start_ms'])} {entry_text(input_entries[i])} → {entry_text(entry)}"
+            )
+    if len(run) >= SHIFT_MIN_RUN:
+        examples += run[:SHIFT_MIN_RUN]
+    return examples[:6]
 
 
 def collect_corrected_files(workdir):
@@ -234,6 +275,14 @@ def gate_segments(args, corrected_files):
         if swap_examples:
             reasons.append("neighbor_swap")
             item["swap_examples"] = swap_examples
+
+        shift_examples = (
+            [] if args.skip_neighbor_shift
+            else neighbor_shift_examples(input_entries, output_entries)
+        )
+        if shift_examples:
+            reasons.append("neighbor_shift")
+            item["shift_examples"] = shift_examples
 
         if n in receipt_missing:
             reasons.append("receipt")
@@ -403,6 +452,8 @@ def main():
     parser.add_argument("--gate-dup-min-chars", type=nonnegative, default=10)
     parser.add_argument("--skip-neighbor-swap", action="store_true",
                         help="主 session 看過原文、確認被擋的相鄰條目是合法改動時才用")
+    parser.add_argument("--skip-neighbor-shift", action="store_true",
+                        help="主 session 看過原文、確認整串移位是誤判時才用")
     parser.add_argument("--gate-dup-min-texts", type=positive, default=2)
     sys.exit(merge(parser.parse_args()))
 

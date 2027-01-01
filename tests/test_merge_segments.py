@@ -617,3 +617,57 @@ def test_skip_neighbor_swap_flag_bypasses_only_this_gate(tmp_path):
 
     assert proc.returncode == 0
     assert output.exists()
+
+
+SHIFT_SOURCE = [
+    "EPS上修動能的一個地方",
+    "因為我的庫藏股可能就沒有了嘛",
+    "因為我的自由現金流量被耗竭了",
+    "所以不是因為 CAPEX 很大股票在跌",
+    "而是因為我的 EPS 沒有上修動能",
+]
+
+
+def blocks(texts):
+    return [block(i + 1, i * 2, i * 2 + 2, text) for i, text in enumerate(texts)]
+
+
+def test_gate_rejects_run_of_shifted_cues_from_real_incident(tmp_path):
+    # 整串早出一條、沒有任何重複句，neighbor_swap 看不出來。
+    shifted = SHIFT_SOURCE[1:4] + ["而是因為我的 EPS 沒有上修動能", "這樣懂嗎"]
+    proc, output = run_single_segment(tmp_path, blocks(SHIFT_SOURCE), blocks(shifted))
+
+    assert proc.returncode == 2
+    item = json.loads(proc.stdout)["failed_segments"][0]
+    assert item["reasons"] == ["neighbor_shift"]
+    assert item["shift_examples"][0] == f"00:00:00,000 {SHIFT_SOURCE[0]} → {SHIFT_SOURCE[1]}"
+    assert not output.exists()
+
+
+def test_gate_rejects_late_shift_with_short_cue_in_between(tmp_path):
+    source = SHIFT_SOURCE[:2] + ["對"] + SHIFT_SOURCE[2:]
+    shifted = [SHIFT_SOURCE[0], SHIFT_SOURCE[0][:-4], "對", SHIFT_SOURCE[1], SHIFT_SOURCE[2], SHIFT_SOURCE[3]]
+    proc, _ = run_single_segment(tmp_path, blocks(source), blocks(shifted))
+
+    assert proc.returncode == 2
+    assert "neighbor_shift" in json.loads(proc.stdout)["failed_segments"][0]["reasons"]
+
+
+def test_gate_allows_isolated_shift_and_real_corrections(tmp_path):
+    fixed = list(SHIFT_SOURCE)
+    fixed[1] = "因為我的自由現金流量被耗竭"
+    fixed[3] = "所以不是因為資本支出很大，股票在跌"
+    proc, output = run_single_segment(tmp_path, blocks(SHIFT_SOURCE), blocks(fixed), "--skip-neighbor-swap")
+
+    assert proc.returncode == 0
+    assert output.exists()
+
+
+def test_skip_neighbor_shift_flag_bypasses_gate(tmp_path):
+    shifted = SHIFT_SOURCE[1:] + ["這樣懂嗎"]
+    proc, output = run_single_segment(
+        tmp_path, blocks(SHIFT_SOURCE), blocks(shifted), "--skip-neighbor-shift"
+    )
+
+    assert proc.returncode == 0
+    assert output.exists()

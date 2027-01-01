@@ -113,7 +113,7 @@ ${SUBTITLE_DIR}/
   （也可用 `SRT_ASR_ENGINE` 環境變數）。
   **換家規則**：`cloud` 依序嘗試 Colab → Vast → RunPod，只有前一家以結束碼 **75**（未設定、未登入、點數不足、開不到可用 GPU、SSH 或 CUDA 驗不過，且已開機器皆確認關機）結束時才換下一家。辨識開始後的錯誤、或機器關不掉（可能還在計費）都**不換家**。
   **Colab 跑長片（5～7 小時也適用）**：`--vv` 超過 55 分鐘會在停頓處切成約 30 分鐘一段，壞段自動對半重跑一次；連線中斷不影響遠端工作。做完的段落存在輸出資料夾的 `<basename>.vv.partial.json`，失敗後**重下同一條指令就會接著跑**，不要刪這個檔、也不要換輸出資料夾。訊息出現 `INCOMPLETE` 代表那個時間範圍缺字幕，要補跑，不能直接進 Step 2b。
-  **Google Colab**（`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`）：透過 `google-colab-cli` 開機，支援 `--vv`（VibeVoice）與 `--breeze`（Breeze ASR 25），不支援 `--largev3`。兩種模式使用獨立 session 名稱（`srt-vv-*`、`srt-breeze-*`），同時執行不會互相關機。選卡依環境變數或預設清單於 5 分鐘內往下遞補；手動確認／關機：`colab sessions` 與 `colab stop -s <session>`。Vast 單台 SSH publickey 被拒改為換下一台（帳號金鑰已確認正確）。
+  **Google Colab**（`--engine=colab` / `CLOUD_ASR_PROVIDER=colab`）：透過 `google-colab-cli` 開機，支援 `--vv`（VibeVoice）與 `--breeze`（Breeze ASR 25），不支援 `--largev3`。兩種模式使用獨立 session 名稱（`srt-vv-*`、`srt-breeze-*`），同時執行不會互相關機。選卡依環境變數或預設清單於 5 分鐘內往下遞補；**平常用預設的 T4**（最省點數），趕時間才設 `CLOUD_ASR_COLAB_GPU=A100,L4,T4`。每小時音檔的 VibeVoice 聽寫時間／點數（不含開機，2026-12～2027-01 實測 90 分鐘音檔）：T4 約 12 分／0.26、L4 約 8 分／0.36、A100 約 2.3 分／0.36；準確度差異在同設定重跑的波動範圍內。A100 常缺貨，且還沒用這支腳本跑過長片。Breeze 不要開批次（快 2～3 倍，但實測漏掉 11 秒）；手動確認／關機：`colab sessions` 與 `colab stop -s <session>`。Vast 單台 SSH publickey 被拒改為換下一台（帳號金鑰已確認正確）。
   雲端接 `--breeze` 與不帶旗標的 large-v3（1.10.1 起 subtitle.sh 會送 `--largev3`；
   之前沒送旗標才被拒，不是雲端不支援）；`--turbo` 雲端仍直接報錯。
   large-v3 雲端跑的是 faster-whisper CT2 FP16，正常語音段與本地位元組級相同（n=1 clip，見 CHANGELOG 1.10.0）。
@@ -546,6 +546,8 @@ python3 "${CORRECT_DIR}/srt_preprocess.py" "<ASR 產出的 SRT>" "<輸出路徑>
 
    重要：
    - **保持逐條對應：輸出條數必須 ≥ 原始條數的 90%。禁止把多條字幕合併成一條長字幕**。只有「整條只有單一語氣詞」（如「然後」「所以」「這個」）的條目才可刪除或併入相鄰條目
+   - **每條只能寫該條時間軸自己的原文校正結果**：不可把前後條的句子搬過來，整串早一條或晚一條也算錯
+   - **用 Write 直接寫出整段 SRT**。禁止寫腳本、用「編號→新文字」對照表套換：編號一數錯，後面整串字幕都會對到別句的時間
    - 上文參考僅供理解語境，不要輸出這些內容
    - VibeVoice 參考僅供交叉比對，不要直接複製其語氣詞
    - 畫面描述中的英文術語是 ground truth，優先信任
@@ -623,12 +625,13 @@ done
      - `ratio < 0.80` 且該段有條目時長 > 15 秒 → FAIL（合併症狀）
      - `0.55 ≤ ratio < 0.80` 且無時長症狀 → 合併照常，記入 `warn_segments`（破碎句密集區的合法合併）
      - 相鄰兩條校正字幕以起始時間對回原文，去空白、全／半形標點並轉小寫後，兩條皆至少 4 字、校正文字相似度 ≥ 0.8、原文相似度 < 0.8，且其中一條和自己原文的相似度 < 0.45 → FAIL（reason `neighbor_swap`，`swap_examples` 最多 5 筆起始時間＋校正文字；無對應原文則跳過）。2026-11-07 86 支舊片實測：這個判準抓到的幾乎都是真吃字，已知誤擋 1 對（投資組合-6月-01「默默地加倉／建倉」）。重派後同一對仍被擋，主 session 看過原文確認合法，才加 `--skip-neighbor-swap` 合併
+     - 連續 3 條以上都變成同方向鄰句（前後 1–3 條內、相似度 ≥ 0.7），而且自己的原文留不到一半 → FAIL（reason `neighbor_shift`，`shift_examples` 為「時間 原文 → 校正文字」）。這是整串字幕早出或晚出、沒有重複句，`neighbor_swap` 看不出來；短句併進下一句不算。2027-01-01 回掃 116 部舊片有 25 部命中，同片重做後的 42 段 0 誤擋。看過原文確認是誤判才加 `--skip-neighbor-shift`
      - 工作目錄有 `_read_codes.json` 時，`_seg_<N>_receipt.txt` 缺任何驗證碼 → FAIL（reason `receipt`，`receipt_missing`＝缺幾個）。本地模式不寫回條，跑合併前先 `rm -f _read_codes.json`
    - gate 全過 → 嚴格 block 驗證、雙行重複修復、時間排序、end-time clamp、coverage check（>15s gap 用 preprocessed 補洞）、重新編號
    - 成功：stdout 印 JSON metrics（entries / patched / per_segment ratio / max_dur_sec / over_12s_count），exit 0
    - gate FAIL：不寫輸出，stdout 印 `{"gate": "fail", "failed_segments": [...]}`，**exit 2**
 
-   **exit 2 時的處理**：對每個 failed segment 按 `reasons` 組裝提示後重派校正 subagent（同一段、同樣的 prompt）。含 `ratio` 時，在 prompt「重要」清單最前面追加：「**上一輪輸出只有 <output> 條（原始 <input> 條），嚴重過度合併。這次必須逐條校正，輸出條數 ≥ <input×0.9> 條**」；含 `zero_duration` 時追加：「**上一輪輸出含捏造/零時長時間軸（例：<zero_dur_examples>），這次必須沿用原始每條時間軸，禁止細分或位移**」；含 `dup_text` 時追加：「**上一輪把其他位置的內容複製進本段造成重複（例：<dup_examples>），這次嚴禁輸出原始 <input> 條以外的任何內容**」；含 `neighbor_swap` 時追加：「**上一輪把某條換成相鄰條目的句子（例：<swap_examples>），這次每條只校正該條自己的原文，不可重複前後句**」；含 `receipt` 時追加：「**上一輪沒有讀完全部提示檔（缺 <receipt_missing> 個驗證碼），這次每個檔都要讀到最後一行的驗證碼，再寫回條**」——這一段的校正結果是在規則不完整下做的，整段重做，不要只補回條。**重派前先刪該段舊 sidecar 與回條：`rm -f <工作目錄>/_seg_<N>_uncertain.json <工作目錄>/_seg_<N>_receipt.txt`**（防上一輪殘留的可疑名詞清單被 Step 2d 誤採；hash 綁定是第二道保險）。重派完成後重跑合併腳本。
+   **exit 2 時的處理**：對每個 failed segment 按 `reasons` 組裝提示後重派校正 subagent（同一段、同樣的 prompt）。含 `ratio` 時，在 prompt「重要」清單最前面追加：「**上一輪輸出只有 <output> 條（原始 <input> 條），嚴重過度合併。這次必須逐條校正，輸出條數 ≥ <input×0.9> 條**」；含 `zero_duration` 時追加：「**上一輪輸出含捏造/零時長時間軸（例：<zero_dur_examples>），這次必須沿用原始每條時間軸，禁止細分或位移**」；含 `dup_text` 時追加：「**上一輪把其他位置的內容複製進本段造成重複（例：<dup_examples>），這次嚴禁輸出原始 <input> 條以外的任何內容**」；含 `neighbor_swap` 時追加：「**上一輪把某條換成相鄰條目的句子（例：<swap_examples>），這次每條只校正該條自己的原文，不可重複前後句**」；含 `neighbor_shift` 時追加：「**上一輪有一整串字幕寫到前後條的時間軸上（例：<shift_examples>），這次逐條對著自己的時間軸寫，用 Write 直接寫整段，不可用腳本照編號套換**」；含 `receipt` 時追加：「**上一輪沒有讀完全部提示檔（缺 <receipt_missing> 個驗證碼），這次每個檔都要讀到最後一行的驗證碼，再寫回條**」——這一段的校正結果是在規則不完整下做的，整段重做，不要只補回條。**重派前先刪該段舊 sidecar 與回條：`rm -f <工作目錄>/_seg_<N>_uncertain.json <工作目錄>/_seg_<N>_receipt.txt`**（防上一輪殘留的可疑名詞清單被 Step 2d 誤採；hash 綁定是第二道保險）。重派完成後重跑合併腳本。
 
 #### Step 2c: 複查 pass + 後處理
 
