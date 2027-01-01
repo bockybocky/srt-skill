@@ -88,8 +88,17 @@ class Colab:
         rc, out = self.call("sessions")
         return None if rc else f"[{self.session}]" in out
 
-    def execute(self, body: str, timeout: float = 60) -> object:
-        """Run body on the VM; it must set `reply` to a JSON-serialisable value."""
+    def execute(self, body: str, timeout: float = 60, attempts: int = 1) -> object:
+        """Run body on the VM; it must set `reply` to a JSON-serialisable value.
+
+        A lost reply does not tell whether body ran, so only use attempts > 1 when rerunning is harmless.
+        """
+        for left in range(attempts - 1, 0, -1):
+            try:
+                return self.execute(body, timeout)
+            except Fail as exc:
+                info(f"{str(exc)[:80]!r}; {left} more attempts")
+                time.sleep(POLL_SECONDS)
         code = f"import json\n{body}\nprint({MARK!r} + json.dumps(reply))\n"
         rc, out = self.call("exec", "-s", self.session, "--timeout", str(int(timeout)), timeout=timeout + 45, stdin=code)
         for line in out.splitlines():
@@ -117,12 +126,13 @@ class Colab:
         reply = self.execute(
             "import hashlib, os, shutil\n"
             f"names, dst = {names!r}, {remote!r}\n"
-            "with open(dst, 'wb') as out:\n"
-            "    for n in names:\n"
-            "        with open(n, 'rb') as part: shutil.copyfileobj(part, out)\n"
-            "for n in names: os.remove(n)\n"
+            "if all(map(os.path.exists, names)):\n"  # parts go only after dst is whole, so a rerun is safe
+            "    with open(dst, 'wb') as out:\n"
+            "        for n in names:\n"
+            "            with open(n, 'rb') as part: shutil.copyfileobj(part, out)\n"
+            "    for n in names: os.remove(n)\n"
             "with open(dst, 'rb') as done: reply = hashlib.file_digest(done, 'sha256').hexdigest()",
-            timeout=300,
+            timeout=120, attempts=4,
         )
         if reply != digest.hexdigest():
             raise Fail(f"upload of {local.name} is corrupt on the VM")
@@ -194,14 +204,7 @@ def run_job(colab: Colab, mode: str, timeout: float, save_checkpoint) -> None:
         " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)\n"
         "reply = True"
     )
-    for attempt in range(5):
-        try:
-            colab.execute(start)
-            break
-        except Fail:
-            if attempt == 4:
-                raise
-            time.sleep(POLL_SECONDS)
+    colab.execute(start, attempts=5)
 
     offset = parts_seen = 0
     begin = last_ok = time.monotonic()
@@ -311,7 +314,7 @@ def transcribe(args: argparse.Namespace, colab: Colab, tmp: Path) -> None:
 
     gpus = os.environ.get("CLOUD_ASR_COLAB_GPU") or os.environ.get(f"CLOUD_ASR_COLAB_{mode.upper()}_GPUS") or "T4"
     boot(colab, [g.strip() for g in gpus.split(",") if g.strip()])
-    colab.execute(f"import os\nfor d in ('/workspace', {REMOTE_ENV!r}): os.makedirs(d, exist_ok=True)\nreply = True")
+    colab.execute(f"import os\nfor d in ('/workspace', {REMOTE_ENV!r}): os.makedirs(d, exist_ok=True)\nreply = True", attempts=4)
     colab.upload(SCRIPT_DIR / "colab_asr_remote.py", f"{REMOTE_DIR}/colab_asr_remote.py")
     colab.upload(request, f"{REMOTE_ENV}/asr_request.json")
     info(f"uploading {flac.stat().st_size / 1e6:.1f} MB of audio ({clock(seconds)})")

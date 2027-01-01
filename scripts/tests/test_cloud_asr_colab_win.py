@@ -68,6 +68,26 @@ def test_upload_is_split_and_reassembled(colab, tmp_path):
         colab.upload(src, str(dst))
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="the VM side uses hashlib.file_digest")
+@pytest.mark.parametrize("ran_before_drop", [True, False])
+def test_upload_survives_a_lost_reply(colab, tmp_path, monkeypatch, ran_before_drop):
+    src, dst = tmp_path / "a.bin", tmp_path / "b.bin"
+    src.write_bytes(bytes(range(47)))
+    real, drops = colab.call, [1]
+
+    def flaky(*args, **kw):
+        if args[0] == "exec" and drops:
+            drops.pop()
+            if ran_before_drop:
+                real(*args, **kw)
+            return 1, "RuntimeError: Connection was lost."
+        return real(*args, **kw)
+
+    monkeypatch.setattr(colab, "call", flaky)
+    colab.upload(src, str(dst))
+    assert dst.read_bytes() == src.read_bytes()
+
+
 def test_no_gpu_is_75(colab):
     colab.has_gpu = False
     with pytest.raises(win.Fail) as err:
