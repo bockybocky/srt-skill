@@ -51,6 +51,7 @@
 3. 選卡規則：
    - `--breeze` 預設只用已實測的 `T4`（可用 `CLOUD_ASR_COLAB_BREEZE_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 覆寫）。
    - `--vv` 預設同樣只用 `T4`；用 `CLOUD_ASR_COLAB_VV_GPUS` 或 `CLOUD_ASR_COLAB_GPU` 指定多張卡時依序嘗試，於 5 分鐘內往下遞補；開不到才回 75 換 Vast。
+   - `--vv` 預設用 `flashinfer` 加速（T4 長片約快 11%）；要換回原本的設 `CLOUD_ASR_COLAB_VV_ATTN=auto`。
 4. 隔離與手動關機：`--vv`（`srt-vv-*`）與 `--breeze`（`srt-breeze-*`）各自獨立命名，不會互相關機。若異常中斷，手動檢查並關機：
    ```bash
    colab sessions

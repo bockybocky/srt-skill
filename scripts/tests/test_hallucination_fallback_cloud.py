@@ -256,6 +256,8 @@ def test_mlx_branch_stays_local_and_keeps_whisper_args(tmp_path: Path) -> None:
 
     prompt = "本地提示詞"
     env = os.environ.copy()
+    env.pop("SRT_COHERE_PYTHON", None)
+    env.pop("SRT_COHERE_MODEL", None)
     env.update(
         {
             "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.22.1 - 2027-01-01
 
 ### 變更
 
@@ -10,6 +10,15 @@
 
 - `runpod_reap.sh` 改用 RunPod REST API v2。舊網址 `rest.runpod.io` 已隨 v1 停用，之前這支工具查不到機器、也砍不掉；租機主流程原本就用 v2，不受影響。
 - Colab 遇到長術語表要從原始碼編譯 `vibevoice.c` 時，改成鎖定並核對確切的提交編號，不再只認版本標籤。
+
+### 實測（Colab L4）
+
+- 90 分鐘音檔：VibeVoice 比 T4 快約 1.5 倍，但每小時點數是 2.07 倍，同一段音檔約多花四成。`flashinfer` 在 L4 幾乎沒有加速。預設仍只用 T4。
+
+### Known issues
+
+- L4 只測過短段，還沒跑過長片；A100、G4 仍然缺卡、沒測過。
+- `--attn flashinfer` 的長片驗證只有一支影片。
 
 ## 1.22.0 - 2027-01-01
 
