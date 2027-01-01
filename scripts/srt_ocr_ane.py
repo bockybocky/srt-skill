@@ -1,8 +1,8 @@
-"""選用：RapidOCR 找字框，認字改在 Apple 神經引擎上跑（PP-OCRv6 small Core ML 版）。
+"""選用：RapidOCR 的找字框與認字改在 Apple 神經引擎上跑（PP-OCRv6 small Core ML 版）。
 
 需要 Apple 晶片的 Mac（macOS 15 以上）、coremltools，以及
 https://huggingface.co/bitsbyteslab/PP-OCRv6-Small-CoreML 的下載資料夾（SRT_OCR_ANE_MODEL 指向它）。
-沒設定、載入失敗或中途出錯，都用原本的 CPU 認字。
+沒設定、載入失敗或中途出錯，都用原本的 CPU 版；找字框與認字各自獨立退回。
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import sys
 import time
 
 WIDTHS = (256, 512, 1024, 2048, 3072)
+DET_H, DET_W = 960, 1280  # 找字框模型只吃固定大小，大圖切塊跑再拼回
 SPLIT = 9344  # 字表分成兩個輸出，第二個從這裡開始
 
 
@@ -62,8 +63,74 @@ class AneRecognizer:
         return decode(out["logits_0"][0], out["logits_1"][0], self.chars)
 
 
+def tiles(size: int, tile: int) -> list[tuple[int, int, int]]:
+    """切塊 (起點, 採用範圍起, 採用範圍止)；相鄰塊至少重疊四分之一，各取靠自己那一半。"""
+    if size <= tile:
+        return [(0, 0, size)]
+    count = math.ceil((size - tile // 4) / (tile - tile // 4))
+    starts = [round(i * (size - tile) / (count - 1)) for i in range(count)]
+    edges = [0, *((a + tile + b) // 2 for a, b in zip(starts, starts[1:])), size]
+    return list(zip(starts, edges, edges[1:]))
+
+
+class AneDetector:
+    """只換掉模型運算；縮放、數值換算、由機率圖取框都沿用 RapidOCR 原本的。"""
+
+    def __init__(self, model_dir: str, cpu_det):
+        import coremltools as ct
+
+        self.det = cpu_det
+        self.model = ct.models.CompiledMLModel(
+            os.path.join(model_dir, "det_inference.mlmodelc"),
+            compute_units=ct.ComputeUnit.CPU_AND_NE, function_name="landscape_1280x960")
+
+    def __call__(self, img):
+        import numpy as np
+        from rapidocr.ch_ppocr_det.utils import TextDetOutput
+
+        start = time.perf_counter()
+        x = self.det.get_preprocess(max(img.shape[:2]))(img)
+        if x is None:
+            return TextDetOutput()
+        h, w = x.shape[2:]
+        prob = np.zeros((1, 1, h, w), np.float32)
+        for top, y0, y1 in tiles(h, DET_H):
+            for left, x0, x1 in tiles(w, DET_W):
+                part = x[:, :, top:top + DET_H, left:left + DET_W]
+                padded = np.zeros((1, 3, DET_H, DET_W), np.float16)
+                padded[:, :, :part.shape[2], :part.shape[3]] = part
+                out = self.model.predict({"x": padded})["prob_map"]
+                prob[:, :, y0:y1, x0:x1] = out[:, :, y0 - top:y1 - top, x0 - left:x1 - left]
+        if not np.isfinite(prob).all():
+            raise RuntimeError("神經引擎輸出含無效數值")
+        boxes, scores = self.det.postprocess_op(prob, img.shape[:2])
+        if len(boxes) < 1:
+            return TextDetOutput()
+        return TextDetOutput(img, self.det.sorted_boxes(boxes), scores, elapse=time.perf_counter() - start)
+
+
+def _use_ane_det(engine, model_dir: str) -> None:
+    cpu_det = engine.text_det
+    try:
+        ane = AneDetector(model_dir, cpu_det)
+    except Exception as exc:
+        print(f"  WARNING: 神經引擎找字框無法啟用，改用 CPU：{exc}", file=sys.stderr)
+        return
+
+    def detect(img):
+        try:
+            return ane(img)
+        except Exception as exc:
+            print(f"  WARNING: 神經引擎找字框出錯，之後改用 CPU：{exc}", file=sys.stderr)
+            engine.text_det = cpu_det
+            return cpu_det(img)
+
+    engine.text_det = detect
+    print("  找字框使用 Apple 神經引擎", file=sys.stderr)
+
+
 def use_ane(engine) -> bool:
-    """把 RapidOCR 的認字換成神經引擎；沒啟用回傳 False，engine 不變。"""
+    """把 RapidOCR 的認字與找字框換成神經引擎；認字沒啟用回傳 False，engine 不變。"""
     model_dir = os.environ.get("SRT_OCR_ANE_MODEL", "")
     if not model_dir:
         return False
@@ -89,4 +156,5 @@ def use_ane(engine) -> bool:
 
     engine.text_rec = recognize
     print("  認字使用 Apple 神經引擎", file=sys.stderr)
+    _use_ane_det(engine, os.path.expanduser(model_dir))
     return True

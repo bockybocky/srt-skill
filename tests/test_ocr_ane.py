@@ -76,9 +76,42 @@ def test_enabled_then_failure_switches_back_to_cpu(monkeypatch, fake_rapidocr, c
 
     monkeypatch.setattr(ane, "AneRecognizer", Fake)
     cpu = lambda args: "cpu result"
-    engine = types.SimpleNamespace(text_rec=cpu)
+    engine = types.SimpleNamespace(text_rec=cpu, text_det="cpu")
     assert ane.use_ane(engine) is True
     assert engine.text_rec(types.SimpleNamespace(img=["a", "b"])).txts == ("a", "b")
     assert engine.text_rec(types.SimpleNamespace(img=["a", "bad"])) == "cpu result"
     assert engine.text_rec is cpu
     assert "改用 CPU" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("size", [1, 736, 960, 961, 1088, 1280, 1281, 1920, 2016, 5000])
+@pytest.mark.parametrize("tile", [960, 1280])
+def test_tiles_cover_every_pixel_once(size, tile):
+    parts = ane.tiles(size, tile)
+    assert [p for _, a, b in parts for p in range(a, b)] == list(range(size))
+    for start, a, b in parts:
+        assert start <= a and b <= start + tile
+        assert start + min(size, tile) <= size
+
+
+def test_detector_load_failure_keeps_cpu(monkeypatch, capsys):
+    def broken(*_):
+        raise RuntimeError("沒有模型")
+
+    monkeypatch.setattr(ane, "AneDetector", broken)
+    engine = types.SimpleNamespace(text_det="cpu")
+    ane._use_ane_det(engine, "x")
+    assert engine.text_det == "cpu"
+    assert "WARNING" in capsys.readouterr().err
+
+
+def test_detector_runtime_error_falls_back_to_cpu(monkeypatch):
+    def broken(_img):
+        raise RuntimeError("壞了")
+
+    monkeypatch.setattr(ane, "AneDetector", lambda *_: broken)
+    cpu = lambda img: f"cpu:{img}"
+    engine = types.SimpleNamespace(text_det=cpu)
+    ane._use_ane_det(engine, "x")
+    assert engine.text_det("a") == "cpu:a"
+    assert engine.text_det is cpu
