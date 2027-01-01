@@ -61,6 +61,7 @@ ${SUBTITLE_DIR}/
 │   ├── srt_prompt_files.py              # Step 2b/2c: 規則與術語拆檔＋讀取驗證碼＋回條檢查（防 Read 截斷）
 │   ├── srt_merge_segments.py            # Step 2b: 合併 + 結構性品質 gate（含回條）+ metrics
 │   ├── srt_prepare_review.py            # Step 2c: 抽未變動條目＋組複查 prompt（同樣拆檔＋驗證碼）
+│   ├── srt_apply_review.py              # Step 2c: 套用複查修正，擋下貼到隔壁條目的修正
 │   ├── srt_postprocess.py               # Step 2c: 後處理（強制拆句等，--terms 指向 DATA_DIR）
 │   ├── srt_split_align.py               # Step 2c: 選用，拆句時從聲音找切點（SRT_ALIGN_BIN）
 │   ├── srt_strip_commentary.py          # Step 2c: 清掉複查 subagent 殘留的判斷文字
@@ -697,50 +698,9 @@ done
 3. **合併複查結果 + 後處理**：
 
    ```bash
-   # 用 Python 腳本把複查修正覆蓋回 corrected_raw，然後跑後處理
-   python3 -c "
-   import re, glob
-
-   WORK_DIR = '<工作目錄>'
-   CORRECTED_RAW = '<_2b_corrected.srt 路徑>'
-
-   # 收集所有複查修正
-   fixes = {}
-   for fpath in glob.glob(f'{WORK_DIR}/_review_seg_*_fixes.txt'):
-       content = open(fpath).read().strip()
-       if content == 'NO_FIXES':
-           continue
-       blocks = re.split(r'\n\n+', content)
-       for b in blocks:
-           lines = [l for l in b.strip().split('\n') if l.strip()]
-           # 容忍前置序號行：subagent 偶爾在時間軸前多寫一行序號（如 \"833\"）。
-           # 找含 '-->' 的那行當時間軸，不要假設它是 lines[0]，否則該修正會被靜默漏套。
-           tc_idx = next((i for i, l in enumerate(lines) if '-->' in l), None)
-           if tc_idx is None:
-               continue
-           tc = lines[tc_idx].strip()
-           text = '\n'.join(lines[tc_idx + 1:]).strip()
-           if text:
-               fixes[tc] = text
-
-   # 套用修正到 corrected_raw
-   raw_blocks = re.split(r'\n\n+', open(CORRECTED_RAW).read().strip())
-   result = []
-   applied = 0
-   for b in raw_blocks:
-       lines = b.strip().split('\n')
-       if len(lines) >= 2 and '-->' in lines[1]:
-           tc = lines[1].strip()
-           if tc in fixes:
-               lines = [lines[0], lines[1]] + fixes[tc].split('\n')
-               applied += 1
-       result.append('\n'.join(lines))
-
-   output = CORRECTED_RAW.replace('_2b_corrected.srt', '_2c_reviewed.srt')
-   with open(output, 'w') as f:
-       f.write('\n\n'.join(result) + '\n')
-   print(f'Applied {applied} review fixes, saved to {output}')
-   " && \
+   # 套用複查修正，然後跑後處理
+   python3 "${CORRECT_DIR}/srt_apply_review.py" --workdir "${VIDEO_DIR}" \
+       --corrected "<_2b_corrected.srt 路徑>" --output "<_2c_reviewed.srt>" && \
    # Strip commentary 殘留（複查 subagent 偶爾會把判斷文字當字幕寫入，必須在 postprocess force-split 之前清掉，
    # 否則 split 後 commentary 會被切成多塊 chunk 污染數倍 block）
    python3 "${CORRECT_DIR}/srt_strip_commentary.py" "<_2c_reviewed.srt>" && \
@@ -754,6 +714,13 @@ done
    # 第二層保險：postprocess 後再掃一次（含 Type B/C 啟發法，處理 split 殘留）
    python3 "${CORRECT_DIR}/srt_strip_commentary.py" "<最終輸出路徑>_2c_final.srt"
    ```
+
+   **看 `srt_apply_review.py` 印出的 JSON**（複查 subagent 會把第 N 條的修正寫到第 N+1 條的時間上，真正講過的那句就被蓋掉）：
+
+   - exit 2：`failed_segments` 列出的段有 3 個以上貼錯，沒有寫輸出。`rm -f` 該段 `_fixes.txt` 與 `_receipt.txt`，重派後再跑一次。
+   - exit 0 但 `misplaced` 有東西：這些修正**沒有套用**，原句（`kept`）保留。逐個看：修正其實屬於 `looks_like` 那條，就直接改 `_2c_reviewed.srt` 的那條；
+     真的是改 `kept` 那句（講者重複說同一個名稱時會誤擋），就改 `kept` 那條。改完再從 `srt_strip_commentary.py` 接著跑。
+   - `unmatched`：時間對不到任何條目、沒有套用。多半是註解或編造的時間，掃一眼有沒有真的修正。
 
    **`--media` 與拆句切點**：超過 20 字的條目拆開後，切點預設按字數比例。設了 `SRT_ALIGN_BIN` 就改用 Qwen3 ForcedAligner 從聲音找
    （神經引擎，不佔 GPU；每條約 2 秒，首次要下載約 900 MB 並編譯）。ASR 走雲端或本地都適用，因為這一步在本機跑。
