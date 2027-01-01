@@ -6,7 +6,6 @@ Split long media for VibeVoice ASR, run parts serially, and merge JSON/SRT outpu
 from __future__ import annotations
 
 import argparse
-import fcntl
 import glob
 import json
 import math
@@ -14,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterable
@@ -113,16 +113,53 @@ def cut_part(media_file: Path, output_wav: Path, start: float, duration: float) 
     )
 
 
+# `fcntl` is POSIX-only; on Windows the equivalent byte-range lock is `msvcrt`.
+# Importing unconditionally made this module unimportable on Windows, which broke
+# test collection for the whole skill (pytest rc=2), not just this file.
+try:
+    import fcntl
+except ModuleNotFoundError:  # Windows
+    fcntl = None
+    import msvcrt
+
+
 @contextmanager
 def gpu_lock(lock_file: Path):
+    """Exclusive lock so only one process drives the GPU at a time.
+
+    Blocks (with a notice on stderr) while another process holds the lock.
+    """
     lock_file.parent.mkdir(parents=True, exist_ok=True)
     with lock_file.open("w", encoding="utf-8") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f"waiting for GPU lock: {lock_file}", file=sys.stderr, flush=True)
-            fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+        if fcntl is not None:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(f"waiting for GPU lock: {lock_file}", file=sys.stderr, flush=True)
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+        else:
+            # msvcrt locks a byte range, so the file must not be empty.
+            handle.write("lock\n")
+            handle.flush()
+            handle.seek(0)
+            notified = False
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    # LK_LOCK only retries ~10 times before giving up, so poll
+                    # non-blockingly instead to get true "wait until free".
+                    if not notified:
+                        print(f"waiting for GPU lock: {lock_file}", file=sys.stderr, flush=True)
+                        notified = True
+                    time.sleep(1.0)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def run_vibevoice(vv_script: Path, wav: Path, terms: Path, terms_max: int, output_srt: Path,

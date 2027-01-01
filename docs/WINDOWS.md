@@ -15,7 +15,24 @@
 
 The skill's **orchestration + LLM-correction layers are cross-platform Python and work on Windows**. The **local ASR backends are MLX (Apple Silicon only)** and do **not** run natively on Windows. Two ways around that: use `--engine=cloud` (~US$0.05-0.15 per 50-minute video), or **swap the ASR step for a Windows-friendly engine** (e.g. `faster-whisper`) and feed its `.srt` into the rest of the pipeline unchanged.
 
-**Recommended environment: WSL2 (Ubuntu).** The pipeline includes bash scripts (`subtitle.sh`, `hallucination_fallback.sh`) and one Unix-only module (`vv_longaudio.py` uses `fcntl`), so a Linux userland avoids the most friction. Native PowerShell works for the pure-Python steps but not the bash/`fcntl` parts.
+**Recommended environment: WSL2 (Ubuntu).** The pipeline includes bash scripts (`subtitle.sh`, `hallucination_fallback.sh`) and assumes Unix tools such as `pkill`, so a Linux userland avoids the most friction. Native PowerShell works for the pure-Python steps but not the bash parts.
+
+### Colab from native Windows (no WSL, no SSH key)
+
+`cloud_asr_colab.sh` hands over to `cloud_asr_colab_win.py` when it runs in Git Bash. That runner only uses `colab new / upload / exec / download / stop`. Arguments, output files and exit codes are meant to match.
+
+**Tested so far (2027-01-01, Windows 11):** one real `--breeze` run on a 60-second clip with a T4. `--vv`, long audio and resuming after an interruption have not been run live on Windows.
+
+```bash
+uv tool install google-colab-cli && colab usage   # log in once
+pip install opencc-python-reimplemented           # needed by --vv
+CLOUD_ASR_PROVIDER=colab bash scripts/cloud_asr.sh "D:/talk.mp4" "D:/out" talk zh --breeze
+# or, from PowerShell: python scripts\cloud_asr_colab_win.py D:\talk.mp4 D:\out talk zh --breeze
+```
+
+- `python3` must be a real Python, not the Microsoft Store placeholder.
+- The Colab CLI's own README lists only Linux and macOS as supported, so a CLI update may break this.
+- If the local process is killed (not Ctrl+C), nothing stops the VM. Run `colab sessions`, then `colab stop -s <name>`.
 
 ### What works / what doesn't
 
@@ -23,7 +40,7 @@ The skill's **orchestration + LLM-correction layers are cross-platform Python an
 |------|:--:|:--:|-------|
 | Step 0 — `yt-dlp` download | ✅ | ✅ | cross-platform |
 | Step 0.5 — OCR terms (RapidOCR, default) | ✅ | ✅ | `auto` default; pure-CPU cross-platform, `pip install "rapidocr>=3.9,<4" onnxruntime`. VLM caption still available via `--engine ollama` (Ollama runs on Windows; `mlx-vlm` fallback does **not**) |
-| **Step 1 — Breeze ASR via `--engine=cloud`** | ⚠️ | ✅ | **cloud GPU, no MLX needed**; RunPod path verified end-to-end on a 109-minute video from a machine with no MLX, no coreutils and bash 3.2 (2026-08-30); Vast-first path verified on macOS (2026-09-30). Native Windows untested — the scripts are bash |
+| **Step 1 — Breeze ASR via `--engine=cloud`** | ⚠️ | ✅ | **cloud GPU, no MLX needed**; RunPod path verified end-to-end on a 109-minute video from a machine with no MLX, no coreutils and bash 3.2 (2026-08-30); Vast-first path verified on macOS (2026-09-30). Native Windows: Colab run once on a 60-second clip (see above), Vast and RunPod untested |
 | Step 1 — Breeze/Whisper ASR (local MLX) | ❌ | ❌ | MLX is Apple-Silicon-only → use `--engine=cloud` or **substitute** (see below) |
 | Step 1' — VibeVoice ASR | ⚠️ | ✅ | local MLX path does not run; **cloud path since v1.9.0**: `cloud_asr.sh <media> <out> <basename> zh --vv --json` (Colab → Vast → RunPod) |
 | Step 1.5 — hallucination fix | ⚠️ | ✅ | re-runs ASR internally → honors `SRT_ASR_ENGINE=cloud`, so it works on the cloud too |
@@ -80,7 +97,24 @@ The skill resolves user paths from `$HOME` with env-var overrides — the same `
 
 這個 skill 的**編排層 + LLM 校正層是跨平台 Python，可在 Windows 運作**；但**本地 ASR 後端是 MLX（僅 Apple Silicon）**，在 Windows **無法**原生執行。解法有兩條：**建議走雲端 `--engine=cloud`**（依序 Colab → Vast.ai → RunPod，設定見 [CLOUD-ASR-SETUP.md](CLOUD-ASR-SETUP.md)）；或**把 ASR 那一步換成 Windows 友善的引擎**（例如 `faster-whisper`），把它產生的 `.srt` 餵進後面不變的 pipeline。
 
-**建議環境：WSL2（Ubuntu）。** pipeline 含 bash 腳本（`subtitle.sh`、`hallucination_fallback.sh`）與一個 Unix-only 模組（`vv_longaudio.py` 用到 `fcntl`），用 Linux userland 摩擦最小。原生 PowerShell 可跑純 Python 步驟，但跑不了 bash／`fcntl` 部分。
+**建議環境：WSL2（Ubuntu）。** pipeline 含 bash 腳本（`subtitle.sh`、`hallucination_fallback.sh`），也用到 `pkill` 這類 Unix 工具，用 Linux userland 摩擦最小。原生 PowerShell 可跑純 Python 步驟，但跑不了 bash 部分。
+
+### 原生 Windows 走 Colab（不用 WSL，也不用 SSH 金鑰）
+
+在 Git Bash 裡執行時，`cloud_asr_colab.sh` 會改交給 `cloud_asr_colab_win.py`。它只用 `colab new / upload / exec / download / stop`，參數、產出檔案和結束碼比照原腳本。
+
+**目前測過的範圍（2027-01-01，Windows 11）：** 用 T4 實跑一次 `--breeze`，聲音長 60 秒。`--vv`、長錄音、中斷後續跑，都還沒在 Windows 上實跑。
+
+```bash
+uv tool install google-colab-cli && colab usage   # 登入一次
+pip install opencc-python-reimplemented           # --vv 需要
+CLOUD_ASR_PROVIDER=colab bash scripts/cloud_asr.sh "D:/talk.mp4" "D:/out" talk zh --breeze
+# PowerShell 可直接跑：python scripts\cloud_asr_colab_win.py D:\talk.mp4 D:\out talk zh --breeze
+```
+
+- `python3` 要是真的 Python，不能是 Microsoft Store 的佔位程式。
+- Colab CLI 自己的 README 只列 Linux 和 macOS，所以它改版後這條路可能會壞。
+- 本機程式若被強制結束（不是 Ctrl+C），雲端機器不會自動關。請跑 `colab sessions`，再跑 `colab stop -s <名稱>`。
 
 ### 哪些能跑、哪些不行
 
@@ -88,7 +122,7 @@ The skill resolves user paths from `$HOME` with env-var overrides — the same `
 |------|:--:|:--:|------|
 | Step 0 — `yt-dlp` 下載 | ✅ | ✅ | 跨平台 |
 | Step 0.5 — OCR 術語（RapidOCR，預設） | ✅ | ✅ | `auto` 預設；純 CPU 跨平台，`pip install "rapidocr>=3.9,<4" onnxruntime`。VLM caption 仍可用 `--engine ollama`（Ollama 在 Windows 可跑；`mlx-vlm` fallback **不行**） |
-| **Step 1 — Breeze ASR 走 `--engine=cloud`** | ⚠️ | ✅ | **雲端 GPU，不需要 MLX**；RunPod 路徑 2026-08-30 在無 MLX、bash 3.2 的機器實跑 109 分鐘；Vast 優先路徑 2026-09-30 在 macOS 實跑。原生 Windows 沒測（腳本是 bash） |
+| **Step 1 — Breeze ASR 走 `--engine=cloud`** | ⚠️ | ✅ | **雲端 GPU，不需要 MLX**；RunPod 路徑 2026-08-30 在無 MLX、bash 3.2 的機器實跑 109 分鐘；Vast 優先路徑 2026-09-30 在 macOS 實跑。原生 Windows：Colab 用 60 秒聲音實跑過一次（見上），Vast 和 RunPod 沒測 |
 | Step 1 — Breeze/Whisper ASR（本地 MLX） | ❌ | ❌ | MLX 僅 Apple Silicon → 走 `--engine=cloud` 或**替換引擎**（見下） |
 | Step 1' — VibeVoice ASR | ⚠️ | ✅ | 本地 MLX 跑不了；**v1.9.0 起有雲端路徑**：`cloud_asr.sh <影片> <輸出> <basename> zh --vv --json`（同樣 Colab → Vast → RunPod） |
 | Step 1.5 — 幻覺修復 | ⚠️ | ✅ | 內部會重跑 ASR → 認 `SRT_ASR_ENGINE=cloud`，雲端也能跑；走替代引擎時需自行接上 |
