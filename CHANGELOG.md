@@ -12,7 +12,7 @@
 
 ### Known issues
 
-- Windows 只在 Windows 11 加 T4 實跑過：`--breeze` 60 秒、`--vv` 70 分鐘（含中斷後續跑）。之後補的斷線重試與排隊鎖修正只跑過測試，沒有再開 Colab 機器實跑。其他顯卡、更長的錄音、Vast 和 RunPod 沒測。
+- Windows 只在 Windows 11 加 T4 實跑過：`--breeze` 60 秒、`--vv` 70 分鐘（含中斷後續跑）。之後補的斷線重試與排隊鎖修正，在 Windows 只跑過測試；發布版另外在 macOS 用同一支程式跑過 20 秒 `--breeze`（T4）。其他顯卡、更長的錄音、Vast 和 RunPod 沒測。
 - Colab CLI 的 README 只列 Linux 和 macOS，它改版後這條路可能會壞。
 - Windows 上本機程式被強制結束時，雲端機器不會自動關，要手動 `colab stop`。長錄音前要先關掉自動睡眠。
 
