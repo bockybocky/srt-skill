@@ -260,6 +260,10 @@ def render_markdown(rows: list[dict[str, object]]) -> str:
 
 
 def parse_pair(value: str) -> tuple[Path, Path]:
+    # Windows 路徑自帶磁碟機冒號（D:\a.srt:D:\b.srt）。第一個冒號是磁碟機，不是分隔。
+    windows = re.fullmatch(r"([A-Za-z]:[^:]*):([A-Za-z]:.*)", value)
+    if windows:
+        return Path(windows.group(1)), Path(windows.group(2))
     if ":" not in value:
         raise argparse.ArgumentTypeError("--pairs must be formatted as <2a.srt>:<2c_final.srt>")
     left, right = value.split(":", 1)
