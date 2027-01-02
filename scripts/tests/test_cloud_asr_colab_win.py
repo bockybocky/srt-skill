@@ -107,6 +107,15 @@ def test_poll_survives_a_reply_cut_off_mid_line(colab, tmp_path, monkeypatch, cu
     assert len(execs) == 4
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows power API")
+def test_keep_awake_is_registered_with_windows():
+    import ctypes
+
+    assert win.keep_awake()
+    previous = ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)  # returns the state it replaces
+    assert previous & 0x00000001
+
+
 def test_no_gpu_is_75(colab):
     colab.has_gpu = False
     with pytest.raises(win.Fail) as err:

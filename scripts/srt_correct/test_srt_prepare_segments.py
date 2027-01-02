@@ -169,6 +169,8 @@ def test_prepare_real_artifact_dynamic(tmp_path):
     media_dir = Path(
         "/Users/fredchu/Documents/For_Claude/scripts/subtitle/media/投資組合-5月-03"
     )
+    if not media_dir.is_dir():
+        pytest.skip("needs the maintainer's local media folder")
     stem = "投資組合-５月-03 [wn6THg0pqwc]"
     args = SimpleNamespace(
         preprocessed=str(media_dir / f"{stem}_2a_preprocessed.srt"),

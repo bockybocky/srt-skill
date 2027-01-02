@@ -54,9 +54,12 @@ def test_waits_for_output_written_later(tmp_path):
                              "--timeout", "5", "--interval", "0.05"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        time.sleep(0.3)
+        status = tmp_path / "_watchdog_status.json"
+        deadline = time.monotonic() + 4  # interpreter start-up alone can take over 0.3s
+        while not status.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
         assert proc.poll() is None
-        assert json.loads((tmp_path / "_watchdog_status.json").read_text())["status"] == "waiting"
+        assert json.loads(status.read_text())["status"] == "waiting"
         seg(tmp_path, 1)
         out, err = proc.communicate(timeout=5)
         assert proc.returncode == 0, err

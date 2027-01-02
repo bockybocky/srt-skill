@@ -112,8 +112,8 @@ def main():
     if not all([args.system, args.user, args.output]):
         parser.error("--system, --user, and --output are required (unless --test)")
 
-    system = open(args.system).read()
-    user = open(args.user).read()
+    system = open(args.system, encoding="utf-8").read()
+    user = open(args.user, encoding="utf-8").read()
 
     result = ollama_chat(
         system=system, user=user, model=args.model,
@@ -128,7 +128,7 @@ def main():
     if args.json:
         text = _strip_markdown_json(text)
 
-    with open(args.output, "w") as f:
+    with open(args.output, "w", encoding="utf-8") as f:
         f.write(text)
 
     print(f"{result['eval_count']} tok / {result['wall_s']}s / {result['eval_tps']} t/s", file=sys.stderr)

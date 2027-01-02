@@ -26,7 +26,7 @@ def run(tmp_path, *segments):
     proc = subprocess.run(
         [sys.executable, str(SCRIPT), "--workdir", str(tmp_path),
          "--corrected", str(corrected), "--output", str(output)], capture_output=True, text=True)
-    texts = [b.split("\n", 2)[2] for b in output.read_text().strip().split("\n\n")] if output.exists() else None
+    texts = [b.split("\n", 2)[2] for b in output.read_text(encoding="utf-8").strip().split("\n\n")] if output.exists() else None
     return proc.returncode, json.loads(proc.stdout), texts
 
 

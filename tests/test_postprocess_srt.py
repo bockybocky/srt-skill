@@ -199,8 +199,8 @@ class TestSrtCorrectToolCallResidueCli:
 
         script = Path(__file__).resolve().parents[1] / "scripts" / "srt_correct" / "srt_postprocess.py"
         return subprocess.run(
-            [sys.executable, str(script), str(srt), str(out), *args],
-            text=True,
+            [sys.executable, "-X", "utf8", str(script), str(srt), str(out), *args],
+            encoding="utf-8",
             capture_output=True,
         )
 

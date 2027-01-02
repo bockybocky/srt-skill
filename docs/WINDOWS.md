@@ -32,7 +32,7 @@ CLOUD_ASR_PROVIDER=colab bash scripts/cloud_asr.sh "D:/talk.mp4" "D:/out" talk z
 
 - `python3` must be a real Python, not the Microsoft Store placeholder.
 - The Colab CLI's own README lists only Linux and macOS as supported, so a CLI update may break this.
-- Turn off automatic sleep before a long recording. Nothing here keeps Windows awake, and a job that loses contact for 15 minutes is given up.
+- Automatic sleep is blocked while a job runs. Closing the lid, or a laptop on battery, can still sleep: keep it plugged in and open for long recordings. A job that loses contact for 15 minutes is given up.
 - If the local process is killed (not Ctrl+C), nothing stops the VM. Run `colab sessions`, then `colab stop -s <name>`.
 
 ### What works / what doesn't
@@ -115,7 +115,7 @@ CLOUD_ASR_PROVIDER=colab bash scripts/cloud_asr.sh "D:/talk.mp4" "D:/out" talk z
 
 - `python3` 要是真的 Python，不能是 Microsoft Store 的佔位程式。
 - Colab CLI 自己的 README 只列 Linux 和 macOS，所以它改版後這條路可能會壞。
-- 長錄音前先關掉自動睡眠。這裡沒有防止 Windows 睡眠的機制，失聯滿 15 分鐘就會放棄工作。
+- 聽寫期間會擋住自動睡眠。但闔上螢幕、或筆電只用電池時仍可能睡著，長錄音請插電並保持開蓋。失聯滿 15 分鐘就會放棄工作。
 - 本機程式若被強制結束（不是 Ctrl+C），雲端機器不會自動關。請跑 `colab sessions`，再跑 `colab stop -s <名稱>`。
 
 ### 哪些能跑、哪些不行

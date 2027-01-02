@@ -70,16 +70,17 @@ def test_stale_cache_from_old_schema_is_discarded(tmp_path, monkeypatch) -> None
     本機測不出來，因為本機的快取一直是新的。
     """
     import os
+    import platform
     fake_home = tmp_path / "home"
     (fake_home / ".config/srt").mkdir(parents=True)
     stale = fake_home / ".config/srt/capacity.conf"
     stale.write_text(
-        f"host={os.uname().nodename}\nmlx=no\nbreeze_local=impossible\nreason=舊格式\n",
+        f"host={platform.node()}\nmlx=no\nbreeze_local=impossible\nreason=舊格式\n",
         encoding="utf-8",
     )
-    env = dict(os.environ, HOME=str(fake_home))
+    env = dict(os.environ, HOME=str(fake_home), USERPROFILE=str(fake_home), PYTHONUTF8="1")
     r = subprocess.run(
-        [sys.executable, str(PROBE)], capture_output=True, text=True, timeout=120, env=env
+        [sys.executable, str(PROBE)], capture_output=True, text=True, encoding="utf-8", timeout=120, env=env
     )
     if r.returncode != 0:
         pytest.skip(f"探針跑不起來：{r.stderr[:200]}")

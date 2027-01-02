@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +19,33 @@ LIVE_DEFAULTS = {
     "SSH_READY_TIMEOUT_SECONDS": "420",
     "SSH_PROBE_TIMEOUT_SECONDS": "25",
 }
+
+
+def needs_unix_shell(args: object) -> bool:
+    if not isinstance(args, (list, tuple)) or not args:
+        return False
+    program = Path(str(args[0]))
+    if program.name == "bash" or program.suffix == ".sh":
+        return True
+    try:
+        with program.open("rb") as handle:
+            return handle.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+if sys.platform == "win32":
+    # The *.sh runners are macOS / Linux only. On Windows "bash" resolves to the WSL stub in
+    # System32, so these tests would fail without ever running the script under test.
+    _popen_init = subprocess.Popen.__init__
+
+    def _popen_or_skip(self, args, *rest, **kwargs):
+        if needs_unix_shell(args):
+            self.returncode = 0  # never started; keeps Popen.__del__ quiet
+            pytest.skip("runs a Unix shell script; not supported on native Windows")
+        _popen_init(self, args, *rest, **kwargs)
+
+    subprocess.Popen.__init__ = _popen_or_skip
 
 
 def apply_fast_mock_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -89,7 +89,7 @@ def test_breeze_regression_matches_git_show_fallback(tmp_path: Path, name: str, 
         old_source = subprocess.run(
             ["git", "show", "HEAD:scripts/cloud_to_srt.py"],
             cwd=REPO_ROOT,
-            text=True,
+            encoding="utf-8",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=True,

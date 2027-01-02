@@ -110,7 +110,7 @@ def validate(raw, batch):
 def call_claude(prompt, model, workdir, timeout=900):
     cmd = ["claude", "-p", "--model", model, "--tools", "", "--strict-mcp-config",
            "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"]
-    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=workdir)
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, encoding="utf-8", timeout=timeout, cwd=workdir)
     return r.returncode, r.stdout, r.stderr
 
 

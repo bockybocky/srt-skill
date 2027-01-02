@@ -54,6 +54,16 @@ def info(message: str) -> None:
     print(f"[cloud_asr_colab_win] {time.strftime('%H:%M:%S')} {message}", file=sys.stderr, flush=True)
 
 
+def keep_awake() -> bool:
+    """Ask Windows not to idle-sleep until this process exits. Closing the lid still sleeps."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    es_continuous, es_system_required = 0x80000000, 0x00000001
+    return bool(ctypes.windll.kernel32.SetThreadExecutionState(es_continuous | es_system_required))
+
+
 def find_colab() -> str:
     found = os.environ.get("CLOUD_ASR_COLAB_BIN") or shutil.which("colab")
     if not found:
@@ -412,6 +422,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise Fail(f"refusing to overwrite existing evidence file: {env_dir / name}")
         with tempfile.TemporaryDirectory(prefix="colab-asr-") as td:
             touched = True
+            if sys.platform == "win32" and not keep_awake():
+                info("WARNING: could not block automatic sleep; turn it off for long recordings")
             transcribe(args, colab, Path(td))
     except Fail as exc:
         info(f"ERROR: {exc}")
