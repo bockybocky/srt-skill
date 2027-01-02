@@ -103,7 +103,10 @@ class Colab:
         rc, out = self.call("exec", "-s", self.session, "--timeout", str(int(timeout)), timeout=timeout + 45, stdin=code)
         for line in out.splitlines():
             if MARK in line:
-                return json.loads(line.split(MARK, 1)[1])
+                try:
+                    return json.loads(line.split(MARK, 1)[1])
+                except json.JSONDecodeError:  # connection dropped mid-line: same as no reply
+                    break
         raise Fail(f"no reply from Colab (rc={rc}): {out.strip()[-400:]}")
 
     def upload(self, local: Path, remote: str) -> None:

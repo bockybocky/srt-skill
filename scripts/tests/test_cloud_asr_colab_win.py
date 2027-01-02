@@ -88,6 +88,25 @@ def test_upload_survives_a_lost_reply(colab, tmp_path, monkeypatch, ran_before_d
     assert dst.read_bytes() == src.read_bytes()
 
 
+@pytest.mark.parametrize("cut", ["", '{"code": null, "te', '{"code": "0", "text": "ok", "pos": 2'])
+def test_poll_survives_a_reply_cut_off_mid_line(colab, tmp_path, monkeypatch, cut):
+    monkeypatch.setattr(win, "REMOTE_ENV", tmp_path.as_posix())
+    (tmp_path / "started").touch()
+    (tmp_path / "exit_code").write_text("0\n")
+    real, execs = colab.call, []
+
+    def flaky(*args, **kw):
+        if args[0] == "exec":
+            execs.append(1)
+            if len(execs) in (1, 3):  # once for the start command, once for a poll
+                return 1, win.MARK + cut
+        return real(*args, **kw)
+
+    monkeypatch.setattr(colab, "call", flaky)
+    win.run_job(colab, "vv", 10, lambda: None)
+    assert len(execs) == 4
+
+
 def test_no_gpu_is_75(colab):
     colab.has_gpu = False
     with pytest.raises(win.Fail) as err:

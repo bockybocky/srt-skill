@@ -130,7 +130,8 @@ def gpu_lock(lock_file: Path):
     Blocks (with a notice on stderr) while another process holds the lock.
     """
     lock_file.parent.mkdir(parents=True, exist_ok=True)
-    with lock_file.open("w", encoding="utf-8") as handle:
+    # "a", not "w": never truncate a file another process has locked.
+    with lock_file.open("a", encoding="utf-8") as handle:
         if fcntl is not None:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -139,9 +140,8 @@ def gpu_lock(lock_file: Path):
                 fcntl.flock(handle, fcntl.LOCK_EX)
             yield
         else:
-            # msvcrt locks a byte range, so the file must not be empty.
-            handle.write("lock\n")
-            handle.flush()
+            # Windows locks are mandatory: writing here would raise PermissionError while
+            # another process holds the lock. Locking past the end of an empty file is allowed.
             handle.seek(0)
             notified = False
             while True:
