@@ -114,7 +114,7 @@ Step 1' uses [VibeVoice](https://github.com/microsoft/VibeVoice) as a **secondar
 
 ### Windows
 
-Native MLX ASR does not run on Windows. The Python orchestration/correction pipeline does. See **[docs/WINDOWS.md](docs/WINDOWS.md)** for how to adapt (WSL2 + an alternative ASR backend). The macOS flow is unchanged.
+Native MLX ASR does not run on Windows. The Python orchestration/correction pipeline does. See **[docs/WINDOWS.md](docs/WINDOWS.md)** for how to adapt (WSL2 + an alternative ASR backend). Since 1.23.0, cloud ASR on Google Colab also runs directly in Git Bash, without WSL2 or an SSH key. The macOS flow is unchanged.
 
 ### License
 
@@ -231,7 +231,7 @@ Step 1' 用 [VibeVoice](https://github.com/microsoft/VibeVoice) 當**輔助** AS
 
 ### Windows
 
-原生 MLX ASR 在 Windows 跑不起來，但 Python 編排／校正 pipeline 可以。如何調整（WSL2 + 替代 ASR 後端）請見 **[docs/WINDOWS.md](docs/WINDOWS.md)**。macOS 流程維持不變。
+原生 MLX ASR 在 Windows 跑不起來，但 Python 編排／校正 pipeline 可以。如何調整（WSL2 + 替代 ASR 後端）請見 **[docs/WINDOWS.md](docs/WINDOWS.md)**。1.23.0 起，用 Google Colab 做雲端辨識可以直接在 Git Bash 跑，不用 WSL2，也不用 SSH 金鑰。macOS 流程維持不變。
 
 ### 授權
 

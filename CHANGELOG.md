@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.23.0 - 2027-01-02
+
+### 新增
+
+- 原生 Windows 可以用 Colab 做雲端辨識，不用 WSL2，也不用 SSH 金鑰。在 Git Bash 裡執行時，`cloud_asr_colab.sh` 會改交給新的 `cloud_asr_colab_win.py`；macOS 和 Linux 的流程不變。由 @bockybocky 貢獻（#1）。
+
+### 修正
+
+- `vv_longaudio.py` 在 Windows 可以匯入了（原本因為沒有 `fcntl` 而失敗）。Windows 改用 `msvcrt` 鎖，第二個程序會排隊等，不會直接報錯。
+
+### Known issues
+
+- Windows 只在 Windows 11 加 T4 實跑過：`--breeze` 60 秒、`--vv` 70 分鐘（含中斷後續跑）。之後補的斷線重試與排隊鎖修正只跑過測試，沒有再開 Colab 機器實跑。其他顯卡、更長的錄音、Vast 和 RunPod 沒測。
+- Colab CLI 的 README 只列 Linux 和 macOS，它改版後這條路可能會壞。
+- Windows 上本機程式被強制結束時，雲端機器不會自動關，要手動 `colab stop`。長錄音前要先關掉自動睡眠。
+
 ## 1.22.4 - 2027-01-01
 
 ### 修正
