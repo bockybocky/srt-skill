@@ -10,6 +10,11 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=vv_prompt_lib.sh
 source "$SCRIPT_DIR/vv_prompt_lib.sh"
 
+# Git Bash on Windows has neither SSH ControlMaster nor pkill; use the runner that needs no SSH.
+case "$(uname -s)" in
+    MINGW*|MSYS*) exec python3 "$SCRIPT_DIR/cloud_asr_colab_win.py" "$@" ;;
+esac
+
 COLAB_BIN="${CLOUD_ASR_COLAB_BIN:-$(command -v colab 2>/dev/null || true)}"
 SSH_BIN="${CLOUD_ASR_COLAB_SSH_BIN:-ssh}"
 SCP_BIN="${CLOUD_ASR_COLAB_SCP_BIN:-scp}"

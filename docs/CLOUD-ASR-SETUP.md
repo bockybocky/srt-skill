@@ -18,7 +18,7 @@
 
 | 你的情況 | 適用 |
 |---|---|
-| Windows 電腦 | ✅ 走 WSL2，再照這份做 |
+| Windows 電腦 | ✅ 走 WSL2，再照這份做；只用 Colab 時可直接在 Git Bash 跑，見 [WINDOWS.md](WINDOWS.md) |
 | Intel Mac | ✅ |
 | Apple Silicon 但記憶體 8 GB | ✅ 大模型跑不動，走雲端（VibeVoice 在 8 GB 上是結構性跑不動，不是慢） |
 | Linux 沒有 NVIDIA 顯卡 | ✅ |
@@ -215,7 +215,7 @@ bash ~/dev/srt-skill/scripts/cloud_asr.sh 你的影片.mkv 輸出資料夾 basen
 
 誠實列出來，不要當成已知可用：
 
-- **Windows 原生**（不透過 WSL2）沒測過。腳本是 bash 寫的，理論上要 WSL2 或 Git Bash。
+- **Windows 原生**（不透過 WSL2）只有 Colab 實跑過，見 [WINDOWS.md](WINDOWS.md)。Vast 和 RunPod 沒測過。
 - **Linux** 沒測過。用到的工具都是跨平台的，但沒有實跑數據。
 - **Vast 路徑沒有在 8 GB、bash 3.2 的機器上測過**。RunPod 路徑有。
 - **雲端與本地的辨識結果不完全一樣**：Breeze 實測 2.07% 字元差異、VibeVoice 10.6%，
@@ -347,7 +347,7 @@ so the full video gets VibeVoice coverage (measured 2026-09-30).
 
 Stated plainly rather than assumed working:
 
-- **Native Windows** (without WSL2) is untested; the scripts are bash.
+- **Native Windows** (without WSL2): only Colab has been run, see [WINDOWS.md](WINDOWS.md). Vast and RunPod are untested there.
 - **Linux** is untested, though all tools used are cross-platform.
 - **The Vast path has not been run on the 8 GB / bash 3.2 machine**; the RunPod path has.
 - Cloud and local transcripts are **not identical** (Breeze 2.07%, VibeVoice 10.6%
